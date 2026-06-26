@@ -1,51 +1,117 @@
-# Building a Remote MCP Server on Cloudflare (Without Auth)
+# Life Hub MCP
 
-This example allows you to deploy a remote MCP server that doesn't require authentication on Cloudflare Workers.
+A personal remote [MCP](https://modelcontextprotocol.io) server (Cloudflare Worker) that lets
+Claude log and read structured life-tracking data — starting with nutrition — into an Obsidian
+vault.
 
-## Get started:
+You type a freeform meal in Claude ("3 eggs, oatmeal, a chicken breast, rice"); the model parses
+it and estimates macros, then calls a tool; the Worker writes one immutable event file to
+[Cloudflare R2](https://developers.cloudflare.com/r2/); Obsidian (via the
+[Remotely Save](https://github.com/remotely-save/remotely-save) plugin) pulls those files into a
+vault folder, where a [Dataview](https://blacksmithgu.github.io/obsidian-dataview/) dashboard
+summarizes them.
 
-[![Deploy to Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cloudflare/ai/tree/main/demos/remote-mcp-authless)
+Nutrition is the first tracker; the design generalizes to future entry types (journal, workout,
+etc.) via a shared envelope + a typed body.
 
-This will deploy your MCP server to a URL like: `remote-mcp-server-authless.<your-account>.workers.dev/mcp`
+## How it works
 
-Alternatively, you can use the command line below to get the remote MCP Server created on your local machine:
+```
+Claude app ──parse+estimate──▶ MCP tool ──▶ Worker ──write──▶ R2 (one file per meal)
+                                                                  │
+                                              Remotely Save ◀──sync┘
+                                                    │
+                                                    ▼
+                                          Obsidian vault + Dataview dashboard
+```
+
+### Storage model
+
+- **One immutable event file per submission.** Never a read-modify-write of a shared daily note.
+- Daily/weekly totals are **derived** at read time (and in the dashboard), never stored.
+- R2 key mirrors the vault subpath, keyed by logical date so "last 7 days" is a cheap prefix-list:
+  ```
+  Trackers/Nutrition/entries/2026-06-23/2026-06-23-190712.md
+  ```
+- Filename stem `{logical_date}-{HHMMSS}` is the idempotency key. A ULID lives inside the file as a
+  stable internal `id`.
+
+### Entry format
+
+Each entry is markdown: a YAML frontmatter envelope (common to all types) + a typed body + a
+human-readable line.
+
+```yaml
+---
+id: 01J8XQ2K7E9...
+type: nutrition-entry
+date: 2026-06-23           # logical date (6am-Toronto rule)
+logged_at: 2026-06-23T23:07:12Z
+source: claude
+meal: dinner
+calories: 820             # derived from items
+protein_g: 63
+confidence: medium
+input_text: "3 eggs, oatmeal, a chicken breast, rice"  # raw user text, kept for audit
+items:
+  - { name: eggs, qty: 3, calories: 210, protein_g: 18 }
+  # ...
+---
+
+Dinner — 3 eggs, oatmeal, a chicken breast, rice
+```
+
+### Logical-date rule
+
+Timezone `America/Toronto`; a "day" runs 6:00am → 6:00am, so a meal logged at 12:30am belongs to
+the previous calendar date. Conversion goes through the IANA timezone (DST-aware), never a fixed
+offset. An explicit date passed by the user is used verbatim.
+
+## Tools
+
+| Tool | Kind | Purpose |
+|------|------|---------|
+| `log_meal` | write | Log a meal as one entry; totals derived from per-item macros. |
+| `get_entries` | read | Fetch entries in a date range as compact JSON for analysis. |
+| `edit_entry` | write | Correct an entry by its key; recomputes totals. `input_text`/date immutable. |
+| `delete_entry` | write | Delete an entry by its key. |
+| `get_daily_totals` | read | Per-day macro rollups for trend questions. |
+
+## Stack
+
+- Cloudflare Workers + TypeScript
+- Cloudflare R2 (`env.BUCKET`) for storage
+- MCP over streamable HTTP, built on the [`agents`](https://www.npmjs.com/package/agents) SDK
+- GitHub OAuth via [`@cloudflare/workers-oauth-provider`](https://www.npmjs.com/package/@cloudflare/workers-oauth-provider),
+  gated to an allowlist of GitHub logins
+- Obsidian + Dataview for the dashboard (frontmatter properties, not inline fields)
+
+## Development
 
 ```bash
-npm create cloudflare@latest -- my-mcp-server --template=cloudflare/ai/demos/remote-mcp-authless
+npm install          # installs deps and the lefthook pre-commit hook
+npm run dev          # wrangler dev (local R2 via Miniflare)
+npm run check        # lint + format check + type-check
+npm run lint:fix     # apply lint fixes
+npm run format       # apply formatting
 ```
 
-## Customizing your MCP Server
+Tools can be exercised locally against the `/mcp` endpoint with the
+[MCP Inspector](https://github.com/modelcontextprotocol/inspector) or any MCP client.
 
-To add your own [tools](https://developers.cloudflare.com/agents/model-context-protocol/tools/) to the MCP server, define each tool inside the `init()` method of `src/index.ts` using `this.server.tool(...)`.
+## Deployment
 
-## Connect to Cloudflare AI Playground
+Bindings (R2 bucket `life-hub`, KV namespace `OAUTH_KV`) are declared in `wrangler.jsonc`.
 
-You can connect to your MCP server from the Cloudflare AI Playground, which is a remote MCP client:
+Secrets (set via `npx wrangler secret put <NAME>`):
 
-1. Go to https://playground.ai.cloudflare.com/
-2. Enter your deployed MCP server URL (`remote-mcp-server-authless.<your-account>.workers.dev/mcp`)
-3. You can now use your MCP tools directly from the playground!
+- `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` — from a GitHub OAuth App whose callback is
+  `https://<worker-url>/callback`
+- `COOKIE_ENCRYPTION_KEY` — e.g. `openssl rand -hex 32`
 
-## Connect Claude Desktop to your MCP server
-
-You can also connect to your remote MCP server from local MCP clients, by using the [mcp-remote proxy](https://www.npmjs.com/package/mcp-remote).
-
-To connect to your MCP server from Claude Desktop, follow [Anthropic's Quickstart](https://modelcontextprotocol.io/quickstart/user) and within Claude Desktop go to Settings > Developer > Edit Config.
-
-Update with this configuration:
-
-```json
-{
-	"mcpServers": {
-		"calculator": {
-			"command": "npx",
-			"args": [
-				"mcp-remote",
-				"http://localhost:8787/mcp" // or remote-mcp-server-authless.your-account.workers.dev/mcp
-			]
-		}
-	}
-}
+```bash
+npx wrangler deploy
 ```
 
-Restart Claude and you should see the tools become available.
+Then add `https://<worker-url>/mcp` as a custom connector in Claude and authenticate via GitHub.
+Only GitHub logins in `ALLOWED_USERNAMES` (in `src/index.ts`) can use the tools.

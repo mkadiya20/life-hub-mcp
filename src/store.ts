@@ -2,9 +2,13 @@
  * R2 storage operations. Pure functions over an R2Bucket so they stay decoupled
  * from the MCP agent and easy to test.
  */
-import { deserialize, type EntryType, type NutritionEntry, serialize } from "./entry";
-
-const ENTRIES_PREFIX = "Trackers/Nutrition/entries";
+import {
+	deserialize,
+	entriesPrefix,
+	type EntryType,
+	type NutritionEntry,
+	serialize,
+} from "./entry";
 
 export async function putEntry(
 	bucket: R2Bucket,
@@ -41,7 +45,7 @@ export async function listEntries(
 	const objects: R2Object[] = [];
 	let cursor: string | undefined;
 	do {
-		const page = await bucket.list({ prefix: `${ENTRIES_PREFIX}/`, cursor });
+		const page = await bucket.list({ prefix: entriesPrefix(type ?? "nutrition-entry"), cursor });
 		objects.push(...page.objects);
 		cursor = page.truncated ? page.cursor : undefined;
 	} while (cursor);

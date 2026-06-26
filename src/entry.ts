@@ -14,6 +14,7 @@ export type Meal = "breakfast" | "lunch" | "dinner" | "snack";
 export interface Envelope {
 	id: string; // ULID, internal identifier
 	type: EntryType;
+	tags: string[]; // nested tags for Obsidian grouping, e.g. ["health/nutrition"]
 	date: string; // logical date, YYYY-MM-DD
 	logged_at: string; // true UTC instant, ISO 8601
 	source: Source;
@@ -42,10 +43,23 @@ export interface NutritionBody {
 
 export type NutritionEntry = Envelope & NutritionBody;
 
+// Vault-root container for all entry types; each type maps to a child folder + tags.
+const ROOT = "Life Hub";
+const TYPE_FOLDER: Record<EntryType, string> = {
+	"nutrition-entry": "Nutrition",
+};
+const TYPE_TAGS: Record<EntryType, string[]> = {
+	"nutrition-entry": ["health/nutrition"],
+};
+
+/** R2 key prefix for a type's entries (used for range listing). */
+export function entriesPrefix(type: EntryType): string {
+	return `${ROOT}/${TYPE_FOLDER[type]}/entries/`;
+}
+
 /** R2 key for an entry, mirroring the intended vault subpath. */
 export function entryKey(type: EntryType, date: string, stem: string): string {
-	const folder = type === "nutrition-entry" ? "Trackers/Nutrition" : type;
-	return `${folder}/entries/${date}/${stem}.md`;
+	return `${entriesPrefix(type)}${date}/${stem}.md`;
 }
 
 /** Reconstruct the full R2 key from a stem (`{date}-{HHMMSS}`); the date is embedded in it. */
@@ -63,13 +77,14 @@ export function createNutritionEntry(
 	explicitDate?: string,
 	now: Date = new Date(),
 ): { entry: NutritionEntry; key: string; stem: string } {
-	// HHMMSS is the real logging time; the date prefix follows the chosen date so the
-	// stem and its folder always agree (an explicit backfill date must not desync them).
+	// Stem's date prefix follows the chosen date so it always matches its folder (a
+	// backfill date must not desync from the HHMMSS, which stays real logging time).
 	const date = explicitDate ?? logicalDate(now);
 	const stem = `${date}-${logicalTimeStamp(now)}`;
 	const entry: NutritionEntry = {
 		id: ulid(),
 		type: "nutrition-entry",
+		tags: TYPE_TAGS["nutrition-entry"],
 		date,
 		logged_at: now.toISOString(),
 		source: "claude",
