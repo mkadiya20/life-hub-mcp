@@ -6,6 +6,7 @@ import type { ZodRawShape } from "zod";
 import type { Entry, Envelope, EntryType } from "./entry";
 import { nutritionAdapter } from "./nutrition";
 import { bodyweightAdapter } from "./bodyweight";
+import { vitalsAdapter } from "./vitals";
 
 export interface Adapter<Body, LogInput, EditInput> {
 	type: EntryType;
@@ -24,6 +25,7 @@ export type AnyAdapter = Adapter<any, any, any>;
 export const registry: Record<EntryType, AnyAdapter> = {
 	"nutrition-entry": nutritionAdapter,
 	"bodyweight-entry": bodyweightAdapter,
+	"vitals-entry": vitalsAdapter,
 };
 
 export const adapter = (type: EntryType): AnyAdapter => registry[type];

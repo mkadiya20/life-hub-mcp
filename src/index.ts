@@ -13,7 +13,7 @@ const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
 });
 
-const entryTypeSchema = z.enum(["nutrition-entry", "bodyweight-entry"]);
+const entryTypeSchema = z.enum(["nutrition-entry", "bodyweight-entry", "vitals-entry"]);
 const dateArg = dateSchema;
 
 // Only these GitHub logins may use the server at all. Single-user: add your username.
@@ -101,6 +101,18 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				"backfill an earlier day. A mis-dated entry can be moved later with edit_entry.",
 		);
 
+		this.registerWriteTool(
+			adapter("vitals-entry"),
+			"log_vitals",
+			"Log a vitals reading as one immutable entry: blood pressure and/or resting heart " +
+				"rate. Provide `systolic_mmhg` + `diastolic_mmhg` together (both or neither) and/or " +
+				"`resting_hr_bpm`; at least one measurement is required. `notes` optional. Pass the " +
+				"user's message verbatim as `input_text` if they gave one. Omit `date` ONLY when " +
+				"logging a reading taken right now (6am-Toronto logical date); pass an explicit " +
+				"`date` to backfill an earlier day. A mis-dated entry can be moved later with " +
+				"edit_entry.",
+		);
+
 		this.server.registerTool(
 			"get_entries",
 			{
@@ -136,6 +148,16 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				"weight_lbs, waist_in, body_fat_pct, or notes. Passing `date` moves the entry to " +
 				"that logical date (same internal id, new file path) — use this to fix a mis-dated " +
 				"backfill.",
+		);
+
+		this.registerEditTool(
+			adapter("vitals-entry"),
+			"edit_vitals",
+			"Correct a vitals entry by its `key` (the YYYY-MM-DD-HHMMSS stem). Change " +
+				"systolic_mmhg, diastolic_mmhg, resting_hr_bpm, or notes; blood pressure stays " +
+				"all-or-nothing and the entry must keep at least one measurement. Passing `date` " +
+				"moves the entry to that logical date (same internal id, new file path) — use this " +
+				"to fix a mis-dated backfill.",
 		);
 
 		this.server.registerTool(

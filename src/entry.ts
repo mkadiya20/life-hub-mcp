@@ -8,7 +8,7 @@ import { parse, stringify } from "yaml";
 import { ulid } from "ulid";
 import { logicalDate, logicalTimeStamp } from "./logical-date";
 
-export type EntryType = "nutrition-entry" | "bodyweight-entry";
+export type EntryType = "nutrition-entry" | "bodyweight-entry" | "vitals-entry";
 export type Source = "claude";
 export type Confidence = "low" | "medium" | "high";
 export type Meal = "breakfast" | "lunch" | "dinner" | "snack";
@@ -51,9 +51,18 @@ export interface BodyweightBody {
 	input_text?: string;
 }
 
+export interface VitalsBody {
+	systolic_mmhg?: number;
+	diastolic_mmhg?: number;
+	resting_hr_bpm?: number;
+	notes?: string;
+	input_text?: string;
+}
+
 export type NutritionEntry = Envelope & { type: "nutrition-entry" } & NutritionBody;
 export type BodyweightEntry = Envelope & { type: "bodyweight-entry" } & BodyweightBody;
-export type Entry = NutritionEntry | BodyweightEntry;
+export type VitalsEntry = Envelope & { type: "vitals-entry" } & VitalsBody;
+export type Entry = NutritionEntry | BodyweightEntry | VitalsEntry;
 
 // Vault-root container for all entry types; each type's folder/tags come from its adapter.
 const ROOT = "Life Hub";
