@@ -71,6 +71,20 @@ export function keyFromStem(type: EntryType, stem: string): string {
 	return entryKey(type, match[1], stem);
 }
 
+/** Re-stem a key onto a new logical date, keeping the original HHMMSS. */
+export function reStem(
+	type: EntryType,
+	stem: string,
+	newDate: string,
+): { key: string; stem: string } {
+	const match = stem.match(/^\d{4}-\d{2}-\d{2}-(\d{6})$/);
+	if (!match) {
+		throw new Error(`Invalid entry key "${stem}" (expected YYYY-MM-DD-HHMMSS)`);
+	}
+	const newStem = `${newDate}-${match[1]}`;
+	return { key: entryKey(type, newDate, newStem), stem: newStem };
+}
+
 /** Build a fresh nutrition entry from a body, deriving envelope fields from the clock. */
 export function createNutritionEntry(
 	body: NutritionBody,

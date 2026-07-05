@@ -7,15 +7,17 @@ import type { NutritionBody, NutritionEntry } from "./entry";
 
 export const mealSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
 export const confidenceSchema = z.enum(["low", "medium", "high"]);
+export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD");
 
+// Macros are per single unit; entry totals multiply by qty (see deriveTotals).
 export const itemSchema = z.object({
 	name: z.string().min(1),
-	qty: z.number().positive(),
+	qty: z.number().positive().describe("number of units; multiplies the per-unit macros"),
 	unit: z.string().min(1).optional(),
-	calories: z.number().nonnegative(),
-	protein_g: z.number().nonnegative(),
-	carbs_g: z.number().nonnegative().optional(),
-	fat_g: z.number().nonnegative().optional(),
+	calories: z.number().nonnegative().describe("calories per unit"),
+	protein_g: z.number().nonnegative().describe("protein grams per unit"),
+	carbs_g: z.number().nonnegative().optional().describe("carb grams per unit"),
+	fat_g: z.number().nonnegative().optional().describe("fat grams per unit"),
 });
 
 /** Raw shape of log_meal input (the LLM fills these in). */
@@ -29,10 +31,7 @@ export const logMealInput = {
 		.describe(
 			"The user's original message, verbatim. Do not paraphrase, summarize, or clean it up.",
 		),
-	date: z
-		.string()
-		.regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD")
-		.optional(),
+	date: dateSchema.optional(),
 };
 
 export type LogMealInput = {
@@ -46,10 +45,10 @@ export type LogMealInput = {
 type Item = z.infer<typeof itemSchema>;
 
 const sum = (items: Item[], pick: (i: Item) => number) =>
-	items.reduce((total, item) => total + pick(item), 0);
+	items.reduce((total, item) => total + pick(item) * item.qty, 0);
 
-/** Entry-level macro totals derived by summing items. Optional macros stay undefined
- * unless at least one item reports them (so "unknown" is not stored as 0). */
+/** Entry totals = Σ(per-unit macro × qty). Optional macros stay undefined unless at least
+ * one item reports them (so "unknown" is not stored as 0). */
 function deriveTotals(
 	items: Item[],
 ): Pick<NutritionBody, "calories" | "protein_g" | "carbs_g" | "fat_g"> {
@@ -74,22 +73,24 @@ export function toNutritionBody(input: LogMealInput): NutritionBody {
 	};
 }
 
-/** Fields editable via edit_entry. Everything else (id, type, date, logged_at, source,
- * input_text) is immutable. */
+/** Fields editable via edit_entry. Passing `date` moves the entry (caller relocates the R2
+ * object). Everything else (id, type, logged_at, source, input_text) is immutable. */
 export const editNutritionInput = {
 	items: z.array(itemSchema).min(1).optional(),
 	meal: mealSchema.optional(),
 	confidence: confidenceSchema.optional(),
+	date: dateSchema.optional(),
 };
 
 export type EditNutritionInput = {
 	items?: Item[];
 	meal?: z.infer<typeof mealSchema>;
 	confidence?: z.infer<typeof confidenceSchema>;
+	date?: string;
 };
 
-/** Apply an edit to an existing entry: overwrite editable fields, recompute totals if
- * items changed. Returns a new entry; the caller persists it. */
+/** Apply an edit: overwrite editable fields, recompute totals if items changed. Returns a
+ * new entry; the caller persists it (and relocates the R2 object if the date changed). */
 export function applyNutritionEdit(
 	entry: NutritionEntry,
 	patch: EditNutritionInput,
@@ -97,6 +98,7 @@ export function applyNutritionEdit(
 	const items = patch.items ?? entry.items;
 	return {
 		...entry,
+		date: patch.date ?? entry.date,
 		meal: patch.meal ?? entry.meal,
 		confidence: patch.confidence ?? entry.confidence,
 		items,
