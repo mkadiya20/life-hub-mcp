@@ -1,19 +1,25 @@
 /** Bodyweight adapter: a flat body (no items, no derived totals). Weight in lbs, waist in inches. */
 import { z } from "zod";
-import type { BodyweightBody, BodyweightEntry } from "./entry";
-import { dateSchema } from "./nutrition";
-import type { Adapter } from "./registry";
+import type { Envelope } from "@/entry";
+import type { Adapter } from "@/registry";
+import { dateSchema, inputTextSchema } from "@/schema";
+
+export interface BodyweightBody {
+	weight_lbs: number;
+	waist_in?: number;
+	body_fat_pct?: number;
+	notes?: string;
+	input_text?: string;
+}
+
+export type BodyweightEntry = Envelope & { type: "bodyweight-entry" } & BodyweightBody;
 
 export const logWeightInput = {
 	weight_lbs: z.number().positive(),
 	waist_in: z.number().positive().optional(),
 	body_fat_pct: z.number().positive().max(100).optional(),
 	notes: z.string().min(1).optional(),
-	input_text: z
-		.string()
-		.min(1)
-		.optional()
-		.describe("The user's original message, verbatim. Do not paraphrase or clean it up."),
+	input_text: inputTextSchema.optional(),
 	date: dateSchema.optional(),
 };
 

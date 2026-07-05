@@ -6,73 +6,34 @@
  */
 import { parse, stringify } from "yaml";
 import { ulid } from "ulid";
-import { logicalDate, logicalTimeStamp } from "./logical-date";
+import type { BodyweightEntry } from "@/adapters/bodyweight";
+import type { NutritionEntry } from "@/adapters/nutrition";
+import type { VitalsEntry } from "@/adapters/vitals";
+import { logicalDate, logicalTimeStamp } from "@/logical-date";
 
 export type EntryType = "nutrition-entry" | "bodyweight-entry" | "vitals-entry";
 export type Source = "claude";
-export type Confidence = "low" | "medium" | "high";
-export type Meal = "breakfast" | "lunch" | "dinner" | "snack";
 
 export interface Envelope {
-	id: string; // ULID, internal identifier
+	id: string; // ULID
 	type: EntryType;
 	tags: string[]; // nested tags for Obsidian grouping, e.g. ["health/nutrition"]
-	date: string; // logical date, YYYY-MM-DD
+	date: string; // logical date (6am rule), YYYY-MM-DD
 	logged_at: string; // true UTC instant, ISO 8601
 	source: Source;
 }
 
-export interface NutritionItem {
-	name: string;
-	qty: number;
-	unit?: string;
-	calories: number;
-	protein_g: number;
-	carbs_g?: number;
-	fat_g?: number;
-}
-
-export interface NutritionBody {
-	meal?: Meal;
-	calories: number;
-	protein_g: number;
-	carbs_g?: number;
-	fat_g?: number;
-	confidence: Confidence;
-	input_text: string;
-	items: NutritionItem[];
-}
-
-export interface BodyweightBody {
-	weight_lbs: number;
-	waist_in?: number;
-	body_fat_pct?: number;
-	notes?: string;
-	input_text?: string;
-}
-
-export interface VitalsBody {
-	systolic_mmhg?: number;
-	diastolic_mmhg?: number;
-	resting_hr_bpm?: number;
-	notes?: string;
-	input_text?: string;
-}
-
-export type NutritionEntry = Envelope & { type: "nutrition-entry" } & NutritionBody;
-export type BodyweightEntry = Envelope & { type: "bodyweight-entry" } & BodyweightBody;
-export type VitalsEntry = Envelope & { type: "vitals-entry" } & VitalsBody;
+// The Entry union is assembled here from each adapter's exported entry type (type-only
+// imports, so no runtime cycle). Each adapter owns its own body + entry shape.
 export type Entry = NutritionEntry | BodyweightEntry | VitalsEntry;
 
 // Vault-root container for all entry types; each type's folder/tags come from its adapter.
 const ROOT = "Life Hub";
 
-/** R2 key prefix for a type's entries (used for range listing). */
 export function entriesPrefix(folder: string): string {
 	return `${ROOT}/${folder}/entries/`;
 }
 
-/** R2 key for an entry, mirroring the intended vault subpath. */
 export function entryKey(folder: string, date: string, stem: string): string {
 	return `${entriesPrefix(folder)}${date}/${stem}.md`;
 }
@@ -134,13 +95,12 @@ export function createEntry<T extends EntryType, B>(
 	return { entry, key: entryKey(folder, date, stem), stem };
 }
 
-/** Serialize an entry to a markdown file (YAML frontmatter + body line supplied by the adapter). */
 export function serialize(entry: Entry, bodyLine: string): string {
 	const frontmatter = stringify(entry).trimEnd();
 	return `---\n${frontmatter}\n---\n\n${bodyLine}\n`;
 }
 
-/** Parse a markdown file back into an entry (frontmatter only; body is derived, not read). */
+/** Frontmatter only; the body line is derived on write, never read back. */
 export function deserialize(markdown: string): Entry {
 	const match = markdown.match(/^---\n([\s\S]*?)\n---/);
 	if (!match) {

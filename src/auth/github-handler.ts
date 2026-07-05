@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { Hono } from "hono";
 import { Octokit } from "octokit";
-import { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl, type Props } from "./oauth-utils";
+import { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl, type Props } from "@/auth/oauth-utils";
 import {
 	addApprovedClient,
 	bindStateToSession,
@@ -13,7 +13,7 @@ import {
 	renderApprovalDialog,
 	validateCSRFToken,
 	validateOAuthState,
-} from "./workers-oauth-utils";
+} from "@/auth/workers-oauth-utils";
 
 const app = new Hono<{ Bindings: Env & { OAUTH_PROVIDER: OAuthHelpers } }>();
 

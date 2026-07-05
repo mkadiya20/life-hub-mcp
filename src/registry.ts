@@ -3,10 +3,10 @@
  * aware of every entry type; adding a type = new adapter file + one map row.
  */
 import type { ZodRawShape } from "zod";
-import type { Entry, Envelope, EntryType } from "./entry";
-import { nutritionAdapter } from "./nutrition";
-import { bodyweightAdapter } from "./bodyweight";
-import { vitalsAdapter } from "./vitals";
+import type { Entry, Envelope, EntryType } from "@/entry";
+import { nutritionAdapter } from "@/adapters/nutrition";
+import { bodyweightAdapter } from "@/adapters/bodyweight";
+import { vitalsAdapter } from "@/adapters/vitals";
 
 export interface Adapter<Body, LogInput, EditInput> {
 	type: EntryType;
@@ -30,5 +30,4 @@ export const registry: Record<EntryType, AnyAdapter> = {
 
 export const adapter = (type: EntryType): AnyAdapter => registry[type];
 
-/** Body line for any entry, dispatched by its type. */
 export const bodyLineFor = (entry: Entry): string => adapter(entry.type).bodyLine(entry);

@@ -3,24 +3,41 @@
  * Future entry types add a sibling adapter; the envelope and read tools stay generic.
  */
 import { z } from "zod";
-import type { NutritionBody, NutritionEntry } from "./entry";
-import type { Adapter } from "./registry";
+import type { Envelope } from "@/entry";
+import type { Adapter } from "@/registry";
+import { dateSchema, inputTextSchema } from "@/schema";
+
+export type Meal = "breakfast" | "lunch" | "dinner" | "snack";
+export type Confidence = "low" | "medium" | "high";
+
+export interface NutritionItem {
+	name: string;
+	qty: number;
+	unit?: string;
+	calories: number;
+	protein_g: number;
+	carbs_g?: number;
+	fat_g?: number;
+}
+
+export interface NutritionBody {
+	meal?: Meal;
+	calories: number;
+	protein_g: number;
+	carbs_g?: number;
+	fat_g?: number;
+	confidence: Confidence;
+	input_text: string;
+	items: NutritionItem[];
+}
+
+export type NutritionEntry = Envelope & { type: "nutrition-entry" } & NutritionBody;
 
 // Round to 1 decimal to strip float-accumulation noise (e.g. 60.699999999999996 → 60.7).
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
 export const mealSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
 export const confidenceSchema = z.enum(["low", "medium", "high"]);
-// Format + real-calendar-date check (rejects 2026-13-45, 2026-02-30, etc.).
-function isCalendarDate(s: string): boolean {
-	const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-	if (!m) return false;
-	const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-	const dt = new Date(Date.UTC(y, mo - 1, d));
-	return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
-}
-
-export const dateSchema = z.string().refine(isCalendarDate, "date must be a valid YYYY-MM-DD");
 
 // Macros are per single unit; entry totals multiply by qty (see deriveTotals).
 export const itemSchema = z.object({
@@ -33,17 +50,11 @@ export const itemSchema = z.object({
 	fat_g: z.number().nonnegative().optional().describe("fat grams per unit"),
 });
 
-/** Raw shape of log_meal input (the LLM fills these in). */
 export const logMealInput = {
 	items: z.array(itemSchema).min(1),
 	meal: mealSchema.optional(),
 	confidence: confidenceSchema.default("medium"),
-	input_text: z
-		.string()
-		.min(1)
-		.describe(
-			"The user's original message, verbatim. Do not paraphrase, summarize, or clean it up.",
-		),
+	input_text: inputTextSchema,
 	date: dateSchema.optional(),
 };
 
@@ -75,7 +86,6 @@ function deriveTotals(
 	};
 }
 
-/** Build a NutritionBody from validated input, deriving entry totals from the items. */
 export function toNutritionBody(input: LogMealInput): NutritionBody {
 	return {
 		meal: input.meal,
@@ -102,14 +112,12 @@ export type EditNutritionInput = {
 	date?: string;
 };
 
-/** Human-readable markdown line: optional meal label + the raw input text. */
 function nutritionBodyLine(e: NutritionEntry): string {
 	const label = e.meal ? `${e.meal[0].toUpperCase()}${e.meal.slice(1)} — ` : "";
 	return `${label}${e.input_text}`;
 }
 
-/** Apply an edit: overwrite editable fields, recompute totals if items changed. Returns a
- * new entry; the caller persists it (and relocates the R2 object if the date changed). */
+/** Recompute totals if items changed; caller persists (and relocates on date change). */
 export function applyNutritionEdit(
 	entry: NutritionEntry,
 	patch: EditNutritionInput,

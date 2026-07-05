@@ -6,6 +6,9 @@
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "life-hub-mcp",
 	"main": "src/index.ts",
+	"alias": {
+		"@": "./src",
+	},
 	"compatibility_date": "2025-03-10",
 	"compatibility_flags": ["nodejs_compat"],
 	"migrations": [

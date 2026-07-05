@@ -1,20 +1,26 @@
 /** Vitals adapter: flat body for blood pressure (mmHg) + resting heart rate (BPM).
  * BP is all-or-nothing; every entry needs at least one measurement. */
 import { z } from "zod";
-import type { VitalsBody, VitalsEntry } from "./entry";
-import { dateSchema } from "./nutrition";
-import type { Adapter } from "./registry";
+import type { Envelope } from "@/entry";
+import type { Adapter } from "@/registry";
+import { dateSchema, inputTextSchema } from "@/schema";
+
+export interface VitalsBody {
+	systolic_mmhg?: number;
+	diastolic_mmhg?: number;
+	resting_hr_bpm?: number;
+	notes?: string;
+	input_text?: string;
+}
+
+export type VitalsEntry = Envelope & { type: "vitals-entry" } & VitalsBody;
 
 export const logVitalsInput = {
 	systolic_mmhg: z.number().positive().optional(),
 	diastolic_mmhg: z.number().positive().optional(),
 	resting_hr_bpm: z.number().positive().optional(),
 	notes: z.string().min(1).optional(),
-	input_text: z
-		.string()
-		.min(1)
-		.optional()
-		.describe("The user's original message, verbatim. Do not paraphrase or clean it up."),
+	input_text: inputTextSchema.optional(),
 	date: dateSchema.optional(),
 };
 

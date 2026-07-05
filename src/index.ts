@@ -2,19 +2,19 @@ import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
-import { createEntry, type Entry, keyFromStem, type NutritionEntry, reStem } from "./entry";
-import { GitHubHandler } from "./github-handler";
-import { dailyTotals, dateSchema } from "./nutrition";
-import type { Props } from "./oauth-utils";
-import { type AnyAdapter, adapter } from "./registry";
-import { deleteEntry, freeKey, getEntry, listEntries, putEntry } from "./store";
+import { dailyTotals, type NutritionEntry } from "@/adapters/nutrition";
+import { GitHubHandler } from "@/auth/github-handler";
+import type { Props } from "@/auth/oauth-utils";
+import { createEntry, type Entry, keyFromStem, reStem } from "@/entry";
+import { type AnyAdapter, adapter } from "@/registry";
+import { dateSchema } from "@/schema";
+import { deleteEntry, freeKey, getEntry, listEntries, putEntry } from "@/store";
 
 const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
 });
 
 const entryTypeSchema = z.enum(["nutrition-entry", "bodyweight-entry", "vitals-entry"]);
-const dateArg = dateSchema;
 
 // Only these GitHub logins may use the server at all. Single-user: add your username.
 const ALLOWED_USERNAMES = new Set<string>(["mkadiya20"]);
@@ -121,8 +121,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"compact JSON for analysis. Omit `type` to get every type (e.g. to overlay " +
 					"nutrition against bodyweight); pass `type` to narrow to one.",
 				inputSchema: {
-					start_date: dateArg,
-					end_date: dateArg,
+					start_date: dateSchema,
+					end_date: dateSchema,
 					type: entryTypeSchema.optional(),
 				},
 			},
@@ -189,8 +189,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"Per-day macro rollups for [start_date, end_date] inclusive — calories, " +
 					"protein, carbs, fat, and entry count per logical date. For trend questions.",
 				inputSchema: {
-					start_date: dateArg,
-					end_date: dateArg,
+					start_date: dateSchema,
+					end_date: dateSchema,
 				},
 			},
 			async ({ start_date, end_date }) => {

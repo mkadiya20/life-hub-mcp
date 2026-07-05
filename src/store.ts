@@ -10,8 +10,8 @@ import {
 	type EntryType,
 	serialize,
 	suffixStem,
-} from "./entry";
-import { adapter, bodyLineFor, registry } from "./registry";
+} from "@/entry";
+import { adapter, bodyLineFor, registry } from "@/registry";
 
 export async function putEntry(bucket: R2Bucket, key: string, entry: Entry): Promise<string> {
 	await bucket.put(key, serialize(entry, bodyLineFor(entry)), {
