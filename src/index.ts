@@ -2,24 +2,18 @@ import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
-import { createNutritionEntry, type EntryType, keyFromStem, reStem } from "./entry";
+import { createEntry, type Entry, keyFromStem, type NutritionEntry, reStem } from "./entry";
 import { GitHubHandler } from "./github-handler";
-import {
-	applyNutritionEdit,
-	dailyTotals,
-	editNutritionInput,
-	logMealInput,
-	toNutritionBody,
-} from "./nutrition";
+import { dailyTotals } from "./nutrition";
 import type { Props } from "./oauth-utils";
+import { type AnyAdapter, adapter } from "./registry";
 import { deleteEntry, getEntry, listEntries, putEntry } from "./store";
 
-const NUTRITION: EntryType = "nutrition-entry";
 const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
 });
 
-const entryTypeSchema = z.enum(["nutrition-entry"]);
+const entryTypeSchema = z.enum(["nutrition-entry", "bodyweight-entry"]);
 const dateArg = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD");
 
 // Only these GitHub logins may use the server at all. Single-user: add your username.
@@ -35,83 +29,36 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 		return this.env.BUCKET;
 	}
 
-	async init() {
-		// Fail closed: an authenticated-but-unlisted user gets no tools.
-		if (!ALLOWED_USERNAMES.has(this.props!.login)) {
-			return;
-		}
-
+	/** Register a typed write tool (log_meal, log_weight, …) sharing the create+store handler. */
+	private registerWriteTool(a: AnyAdapter, name: string, description: string) {
 		this.server.registerTool(
-			"log_meal",
-			{
-				description:
-					"Log a meal as one immutable nutrition entry. Provide per-item macros as " +
-					"PER-UNIT values (you estimate them) with a `qty`; entry totals are derived as " +
-					"macro x qty. Pass the user's message verbatim as `input_text` (do not " +
-					"paraphrase or clean it up — it is the audit record). Omit `date` ONLY when " +
-					"logging a meal being eaten right now; the server assigns the current " +
-					"6am-Toronto logical date. If the user refers to an earlier meal (yesterday, " +
-					"this morning, or any day they missed logging), pass an explicit `date` — the " +
-					"server cannot infer a backfill. A mis-dated entry can be moved later with " +
-					"edit_entry.",
-				inputSchema: logMealInput,
-			},
-			async (input) => {
-				const body = toNutritionBody(input);
-				const { entry, key } = createNutritionEntry(body, input.date);
-				await putEntry(this.bucket, key, entry);
+			name,
+			{ description, inputSchema: a.logInput },
+			async (input: { date?: string }) => {
+				const body = a.toBody(input);
+				const { entry, key } = createEntry(a.type, a.folder, a.tags, body, input.date);
+				await putEntry(this.bucket, key, entry as Entry);
 				return json({ key, entry });
 			},
 		);
+	}
 
+	/** Register a typed edit tool (edit_meal, edit_weight, …); `date` relocates the R2 object. */
+	private registerEditTool(a: AnyAdapter, name: string, description: string) {
+		const keyArg = z.string().describe("The entry key / stem, e.g. 2026-06-24-214626");
 		this.server.registerTool(
-			"get_entries",
-			{
-				description:
-					"Fetch entries whose logical date is in [start_date, end_date] inclusive, " +
-					"as compact JSON for analysis. Optionally filter by type.",
-				inputSchema: {
-					start_date: dateArg,
-					end_date: dateArg,
-					type: entryTypeSchema.optional(),
-				},
-			},
-			async ({ start_date, end_date, type }) => {
-				const entries = await listEntries(
-					this.bucket,
-					start_date,
-					end_date,
-					type as EntryType | undefined,
-				);
-				return json({ count: entries.length, entries });
-			},
-		);
-
-		this.server.registerTool(
-			"edit_entry",
-			{
-				description:
-					"Correct an existing nutrition entry, addressed by its `key` (the " +
-					"YYYY-MM-DD-HHMMSS stem). Items, meal, confidence, and date can change; " +
-					"totals are recomputed from items. Passing `date` moves the entry to that " +
-					"logical date (same internal id, new file path) — use this to fix a " +
-					"mis-dated backfill. The original input_text is immutable.",
-				inputSchema: {
-					key: z.string().describe("The entry key / stem, e.g. 2026-06-24-214626"),
-					...editNutritionInput,
-				},
-			},
-			async ({ key, ...patch }) => {
-				const objectKey = keyFromStem(NUTRITION, key);
+			name,
+			{ description, inputSchema: { key: keyArg, ...a.editInput } },
+			async ({ key, ...patch }: { key: string; date?: string }) => {
+				const objectKey = keyFromStem(a.folder, key);
 				const existing = await getEntry(this.bucket, objectKey);
 				if (!existing) {
 					throw new Error(`Entry not found: ${key}`);
 				}
-				const updated = applyNutritionEdit(existing, patch);
+				const updated = a.applyEdit(existing, patch);
 
-				// Moving the date relocates the R2 object; put new before deleting old.
 				if (patch.date && patch.date !== existing.date) {
-					const { key: newKey } = reStem(NUTRITION, key, patch.date);
+					const { key: newKey } = reStem(a.folder, key, patch.date);
 					await putEntry(this.bucket, newKey, updated);
 					await deleteEntry(this.bucket, objectKey);
 					return json({ key: newKey, entry: updated });
@@ -121,19 +68,87 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				return json({ key: objectKey, entry: updated });
 			},
 		);
+	}
+
+	async init() {
+		// Fail closed: an authenticated-but-unlisted user gets no tools.
+		if (!ALLOWED_USERNAMES.has(this.props!.login)) {
+			return;
+		}
+
+		this.registerWriteTool(
+			adapter("nutrition-entry"),
+			"log_meal",
+			"Log a meal as one immutable nutrition entry. Provide per-item macros as PER-UNIT " +
+				"values (you estimate them) with a `qty`; entry totals are derived as macro x qty. " +
+				"Pass the user's message verbatim as `input_text` (do not paraphrase or clean it " +
+				"up — it is the audit record). Omit `date` ONLY when logging a meal being eaten " +
+				"right now; the server assigns the current 6am-Toronto logical date. If the user " +
+				"refers to an earlier meal (yesterday, this morning, or any day they missed " +
+				"logging), pass an explicit `date` — the server cannot infer a backfill. A " +
+				"mis-dated entry can be moved later with edit_entry.",
+		);
+
+		this.registerWriteTool(
+			adapter("bodyweight-entry"),
+			"log_weight",
+			"Log a bodyweight measurement as one immutable entry. `weight_lbs` is required; " +
+				"`waist_in`, `body_fat_pct`, and `notes` are optional. Pass the user's message " +
+				"verbatim as `input_text` if they gave one. Omit `date` ONLY when logging a " +
+				"weigh-in taken right now (6am-Toronto logical date); pass an explicit `date` to " +
+				"backfill an earlier day. A mis-dated entry can be moved later with edit_entry.",
+		);
+
+		this.server.registerTool(
+			"get_entries",
+			{
+				description:
+					"Fetch entries whose logical date is in [start_date, end_date] inclusive, as " +
+					"compact JSON for analysis. Omit `type` to get every type (e.g. to overlay " +
+					"nutrition against bodyweight); pass `type` to narrow to one.",
+				inputSchema: {
+					start_date: dateArg,
+					end_date: dateArg,
+					type: entryTypeSchema.optional(),
+				},
+			},
+			async ({ start_date, end_date, type }) => {
+				const entries = await listEntries(this.bucket, start_date, end_date, type);
+				return json({ count: entries.length, entries });
+			},
+		);
+
+		this.registerEditTool(
+			adapter("nutrition-entry"),
+			"edit_meal",
+			"Correct a nutrition entry by its `key` (the YYYY-MM-DD-HHMMSS stem). Change items, " +
+				"meal, or confidence; totals are recomputed from items. Passing `date` moves the " +
+				"entry to that logical date (same internal id, new file path) — use this to fix a " +
+				"mis-dated backfill. The original input_text is immutable.",
+		);
+
+		this.registerEditTool(
+			adapter("bodyweight-entry"),
+			"edit_weight",
+			"Correct a bodyweight entry by its `key` (the YYYY-MM-DD-HHMMSS stem). Change " +
+				"weight_lbs, waist_in, body_fat_pct, or notes. Passing `date` moves the entry to " +
+				"that logical date (same internal id, new file path) — use this to fix a mis-dated " +
+				"backfill.",
+		);
 
 		this.server.registerTool(
 			"delete_entry",
 			{
 				description:
-					"Delete a nutrition entry by its `key` (the YYYY-MM-DD-HHMMSS stem). " +
-					"Errors if no such entry exists.",
+					"Delete an entry by its `key` (the YYYY-MM-DD-HHMMSS stem) and `type`. Errors " +
+					"if no such entry exists.",
 				inputSchema: {
 					key: z.string().describe("The entry key / stem, e.g. 2026-06-24-214626"),
+					type: entryTypeSchema,
 				},
 			},
-			async ({ key }) => {
-				const objectKey = keyFromStem(NUTRITION, key);
+			async ({ key, type }) => {
+				const objectKey = keyFromStem(adapter(type).folder, key);
 				const existing = await getEntry(this.bucket, objectKey);
 				if (!existing) {
 					throw new Error(`Entry not found: ${key}`);
@@ -155,8 +170,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				},
 			},
 			async ({ start_date, end_date }) => {
-				const entries = await listEntries(this.bucket, start_date, end_date, NUTRITION);
-				return json({ days: dailyTotals(entries) });
+				const entries = await listEntries(this.bucket, start_date, end_date, "nutrition-entry");
+				return json({ days: dailyTotals(entries as NutritionEntry[]) });
 			},
 		);
 	}

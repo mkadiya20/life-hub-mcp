@@ -71,11 +71,18 @@ offset. An explicit date passed by the user is used verbatim.
 
 | Tool | Kind | Purpose |
 |------|------|---------|
-| `log_meal` | write | Log a meal as one entry; totals derived from per-item macros. |
-| `get_entries` | read | Fetch entries in a date range as compact JSON for analysis. |
-| `edit_entry` | write | Correct an entry by its key; recomputes totals. `input_text`/date immutable. |
-| `delete_entry` | write | Delete an entry by its key. |
-| `get_daily_totals` | read | Per-day macro rollups for trend questions. |
+| `log_meal` | write | Log a meal as one nutrition entry; totals derived from per-unit macros × qty. |
+| `log_weight` | write | Log a bodyweight measurement (weight_lbs, optional waist/body-fat/notes). |
+| `edit_meal` | write | Correct a nutrition entry by its `key`; recomputes totals. `date` moves the entry. |
+| `edit_weight` | write | Correct a bodyweight entry by its `key`. `date` moves the entry. |
+| `get_entries` | read | Fetch entries in a date range as compact JSON. Omit `type` for all types; pass it to narrow. |
+| `delete_entry` | read | Delete an entry by its `key` + `type` (delete carries no fields, so it stays generic). |
+| `get_daily_totals` | read | Per-day nutrition macro rollups for trend questions. |
+
+Writes are typed (one `log_X`/`edit_X` per entry type, so each tool's schema shows exactly that
+type's fields); reads are generic over the shared envelope. New entry types are added as an
+adapter in `src/registry.ts` — see the [`Adapter`](src/registry.ts) interface (type, folder,
+tags, zod input shapes, `toBody`/`applyEdit`/`bodyLine`).
 
 ## Stack
 

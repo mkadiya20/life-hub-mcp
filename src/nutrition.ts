@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import type { NutritionBody, NutritionEntry } from "./entry";
+import type { Adapter } from "./registry";
 
 export const mealSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
 export const confidenceSchema = z.enum(["low", "medium", "high"]);
@@ -73,8 +74,8 @@ export function toNutritionBody(input: LogMealInput): NutritionBody {
 	};
 }
 
-/** Fields editable via edit_entry. Passing `date` moves the entry (caller relocates the R2
- * object). Everything else (id, type, logged_at, source, input_text) is immutable. */
+/** Editable fields; `date` moves the entry. Everything else (id, type, logged_at, source,
+ * input_text) is immutable. */
 export const editNutritionInput = {
 	items: z.array(itemSchema).min(1).optional(),
 	meal: mealSchema.optional(),
@@ -88,6 +89,12 @@ export type EditNutritionInput = {
 	confidence?: z.infer<typeof confidenceSchema>;
 	date?: string;
 };
+
+/** Human-readable markdown line: optional meal label + the raw input text. */
+function nutritionBodyLine(e: NutritionEntry): string {
+	const label = e.meal ? `${e.meal[0].toUpperCase()}${e.meal.slice(1)} — ` : "";
+	return `${label}${e.input_text}`;
+}
 
 /** Apply an edit: overwrite editable fields, recompute totals if items changed. Returns a
  * new entry; the caller persists it (and relocates the R2 object if the date changed). */
@@ -137,3 +144,14 @@ export function dailyTotals(entries: NutritionEntry[]): DailyTotal[] {
 	}
 	return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
+
+export const nutritionAdapter: Adapter<NutritionBody, LogMealInput, EditNutritionInput> = {
+	type: "nutrition-entry",
+	folder: "Nutrition",
+	tags: ["health/nutrition"],
+	logInput: logMealInput,
+	editInput: editNutritionInput,
+	toBody: toNutritionBody,
+	applyEdit: applyNutritionEdit,
+	bodyLine: nutritionBodyLine,
+};
