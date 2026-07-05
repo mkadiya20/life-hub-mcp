@@ -68,27 +68,36 @@ export function entryKey(folder: string, date: string, stem: string): string {
 	return `${entriesPrefix(folder)}${date}/${stem}.md`;
 }
 
+// A stem is `{date}-{HHMMSS}` with an optional `-N` collision suffix (see freeStem).
+const STEM_TIME = /^(\d{4}-\d{2}-\d{2})-(\d{6}(?:-\d+)?)$/;
+
 /** Reconstruct the full R2 key from a stem (`{date}-{HHMMSS}`); the date is embedded in it. */
 export function keyFromStem(folder: string, stem: string): string {
-	const match = stem.match(/^(\d{4}-\d{2}-\d{2})-\d{6}$/);
+	const match = stem.match(STEM_TIME);
 	if (!match) {
 		throw new Error(`Invalid entry key "${stem}" (expected YYYY-MM-DD-HHMMSS)`);
 	}
 	return entryKey(folder, match[1], stem);
 }
 
-/** Re-stem a key onto a new logical date, keeping the original HHMMSS. */
+/** Re-stem a key onto a new logical date, keeping the original HHMMSS (and any suffix). */
 export function reStem(
 	folder: string,
 	stem: string,
 	newDate: string,
 ): { key: string; stem: string } {
-	const match = stem.match(/^\d{4}-\d{2}-\d{2}-(\d{6})$/);
+	const match = stem.match(STEM_TIME);
 	if (!match) {
 		throw new Error(`Invalid entry key "${stem}" (expected YYYY-MM-DD-HHMMSS)`);
 	}
-	const newStem = `${newDate}-${match[1]}`;
+	const newStem = `${newDate}-${match[2]}`;
 	return { key: entryKey(folder, newDate, newStem), stem: newStem };
+}
+
+/** Append the next free `-N` collision suffix to a stem (the base itself is `-1`-free: it
+ * has no suffix). Used to honor "never silently overwrite" when two entries collide on a key. */
+export function suffixStem(stem: string, n: number): string {
+	return `${stem}-${n}`;
 }
 
 /** Build a fresh entry from a body, deriving envelope fields from the clock. */

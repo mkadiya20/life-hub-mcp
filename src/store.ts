@@ -2,7 +2,15 @@
  * R2 storage operations. Pure functions over an R2Bucket so they stay decoupled
  * from the MCP agent and easy to test.
  */
-import { deserialize, type Entry, entriesPrefix, type EntryType, serialize } from "./entry";
+import {
+	deserialize,
+	type Entry,
+	entriesPrefix,
+	entryKey,
+	type EntryType,
+	serialize,
+	suffixStem,
+} from "./entry";
 import { adapter, bodyLineFor, registry } from "./registry";
 
 export async function putEntry(bucket: R2Bucket, key: string, entry: Entry): Promise<string> {
@@ -10,6 +18,26 @@ export async function putEntry(bucket: R2Bucket, key: string, entry: Entry): Pro
 		httpMetadata: { contentType: "text/markdown; charset=utf-8" },
 	});
 	return key;
+}
+
+/** Resolve a stem to an R2 key that no entry occupies, appending `-N` on collision so we
+ * never silently overwrite a distinct entry (spec invariant). Same-second collisions are
+ * effectively impossible for one manual user, so the probe almost always stops at the base
+ * key; the suffix path only fires when a relocate/backfill lands on an occupied stem. */
+export async function freeKey(
+	bucket: R2Bucket,
+	folder: string,
+	date: string,
+	stem: string,
+): Promise<{ key: string; stem: string }> {
+	let candidate = stem;
+	for (let n = 2; ; n++) {
+		const key = entryKey(folder, date, candidate);
+		if (!(await bucket.head(key))) {
+			return { key, stem: candidate };
+		}
+		candidate = suffixStem(stem, n);
+	}
 }
 
 export async function deleteEntry(bucket: R2Bucket, key: string): Promise<void> {

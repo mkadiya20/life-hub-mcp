@@ -4,17 +4,17 @@ import { McpAgent } from "agents/mcp";
 import { z } from "zod";
 import { createEntry, type Entry, keyFromStem, type NutritionEntry, reStem } from "./entry";
 import { GitHubHandler } from "./github-handler";
-import { dailyTotals } from "./nutrition";
+import { dailyTotals, dateSchema } from "./nutrition";
 import type { Props } from "./oauth-utils";
 import { type AnyAdapter, adapter } from "./registry";
-import { deleteEntry, getEntry, listEntries, putEntry } from "./store";
+import { deleteEntry, freeKey, getEntry, listEntries, putEntry } from "./store";
 
 const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
 });
 
 const entryTypeSchema = z.enum(["nutrition-entry", "bodyweight-entry"]);
-const dateArg = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD");
+const dateArg = dateSchema;
 
 // Only these GitHub logins may use the server at all. Single-user: add your username.
 const ALLOWED_USERNAMES = new Set<string>(["mkadiya20"]);
@@ -36,7 +36,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			{ description, inputSchema: a.logInput },
 			async (input: { date?: string }) => {
 				const body = a.toBody(input);
-				const { entry, key } = createEntry(a.type, a.folder, a.tags, body, input.date);
+				const { entry, stem } = createEntry(a.type, a.folder, a.tags, body, input.date);
+				const { key } = await freeKey(this.bucket, a.folder, entry.date, stem);
 				await putEntry(this.bucket, key, entry as Entry);
 				return json({ key, entry });
 			},
@@ -58,7 +59,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				const updated = a.applyEdit(existing, patch);
 
 				if (patch.date && patch.date !== existing.date) {
-					const { key: newKey } = reStem(a.folder, key, patch.date);
+					const { stem: relocated } = reStem(a.folder, key, patch.date);
+					const { key: newKey } = await freeKey(this.bucket, a.folder, patch.date, relocated);
 					await putEntry(this.bucket, newKey, updated);
 					await deleteEntry(this.bucket, objectKey);
 					return json({ key: newKey, entry: updated });

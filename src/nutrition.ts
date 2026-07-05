@@ -6,9 +6,21 @@ import { z } from "zod";
 import type { NutritionBody, NutritionEntry } from "./entry";
 import type { Adapter } from "./registry";
 
+// Round to 1 decimal to strip float-accumulation noise (e.g. 60.699999999999996 → 60.7).
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
 export const mealSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
 export const confidenceSchema = z.enum(["low", "medium", "high"]);
-export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD");
+// Format + real-calendar-date check (rejects 2026-13-45, 2026-02-30, etc.).
+function isCalendarDate(s: string): boolean {
+	const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+	if (!m) return false;
+	const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+	const dt = new Date(Date.UTC(y, mo - 1, d));
+	return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+export const dateSchema = z.string().refine(isCalendarDate, "date must be a valid YYYY-MM-DD");
 
 // Macros are per single unit; entry totals multiply by qty (see deriveTotals).
 export const itemSchema = z.object({
@@ -46,7 +58,7 @@ export type LogMealInput = {
 type Item = z.infer<typeof itemSchema>;
 
 const sum = (items: Item[], pick: (i: Item) => number) =>
-	items.reduce((total, item) => total + pick(item) * item.qty, 0);
+	round1(items.reduce((total, item) => total + pick(item) * item.qty, 0));
 
 /** Entry totals = Σ(per-unit macro × qty). Optional macros stay undefined unless at least
  * one item reports them (so "unknown" is not stored as 0). */
@@ -142,7 +154,15 @@ export function dailyTotals(entries: NutritionEntry[]): DailyTotal[] {
 		day.fat_g += e.fat_g ?? 0;
 		byDate.set(e.date, day);
 	}
-	return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+	return [...byDate.values()]
+		.map((d) => ({
+			...d,
+			calories: round1(d.calories),
+			protein_g: round1(d.protein_g),
+			carbs_g: round1(d.carbs_g),
+			fat_g: round1(d.fat_g),
+		}))
+		.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export const nutritionAdapter: Adapter<NutritionBody, LogMealInput, EditNutritionInput> = {
