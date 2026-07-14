@@ -8,10 +8,11 @@ import { parse, stringify } from "yaml";
 import { ulid } from "ulid";
 import type { BodyweightEntry } from "@/adapters/bodyweight";
 import type { NutritionEntry } from "@/adapters/nutrition";
+import type { TcfMockEntry } from "@/adapters/tcf-mock";
 import type { VitalsEntry } from "@/adapters/vitals";
 import { logicalDate, logicalTimeStamp } from "@/logical-date";
 
-export type EntryType = "nutrition-entry" | "bodyweight-entry" | "vitals-entry";
+export type EntryType = "nutrition-entry" | "bodyweight-entry" | "vitals-entry" | "tcf-mock-entry";
 export type Source = "claude";
 
 export interface Envelope {
@@ -25,7 +26,7 @@ export interface Envelope {
 
 // The Entry union is assembled here from each adapter's exported entry type (type-only
 // imports, so no runtime cycle). Each adapter owns its own body + entry shape.
-export type Entry = NutritionEntry | BodyweightEntry | VitalsEntry;
+export type Entry = NutritionEntry | BodyweightEntry | VitalsEntry | TcfMockEntry;
 
 // Vault-root container for all entry types; each type's folder/tags come from its adapter.
 const ROOT = "Life Hub";

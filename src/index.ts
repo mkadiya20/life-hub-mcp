@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
 import { dailyTotals, type NutritionEntry } from "@/adapters/nutrition";
+import { type MockSection, mockStats, type TcfMockEntry } from "@/adapters/tcf-mock";
 import { GitHubHandler } from "@/auth/github-handler";
 import type { Props } from "@/auth/oauth-utils";
 import { createEntry, type Entry, keyFromStem, reStem } from "@/entry";
@@ -14,7 +15,14 @@ const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
 });
 
-const entryTypeSchema = z.enum(["nutrition-entry", "bodyweight-entry", "vitals-entry"]);
+const entryTypeSchema = z.enum([
+	"nutrition-entry",
+	"bodyweight-entry",
+	"vitals-entry",
+	"tcf-mock-entry",
+]);
+
+const mockSectionSchema = z.enum(["reading", "listening", "writing"]);
 
 // Only these GitHub logins may use the server at all. Single-user: add your username.
 const ALLOWED_USERNAMES = new Set<string>(["mkadiya20"]);
@@ -113,6 +121,25 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				"edit_entry.",
 		);
 
+		this.registerWriteTool(
+			adapter("tcf-mock-entry"),
+			"log_mock",
+			"Log one French TCF mock-exam result as an immutable entry. `mock_id` is the mock's " +
+				"label (e.g. BonTCF-CE-03); `section` is reading | listening | writing; `score` is " +
+				"0–699 for reading/listening or /20 for writing. Body branches by section: for " +
+				"READING/LISTENING pass `questions_total` and a `misses[]` array of ONLY the wrong/" +
+				"slow questions — each { q_number (1-based, the fatigue signal), result (wrong|slow), " +
+				"category, key_term?, note? }. YOU assign `category` from the user's raw recall: " +
+				"speed | vocab | inference | grammar | distractor | detail | mishearing | other " +
+				"(detail/mishearing are listening-flavored; `other` is a last resort). NEVER tag " +
+				"fatigue — it is derived from q_number, not a category. For WRITING pass a `tasks[]` " +
+				"array of { task_number, task_score, weaknesses[] (task_response|coherence|" +
+				"vocab_range|grammar|register|other), note? } — do NOT pass misses/questions_total. " +
+				"Pass the user's raw notes verbatim as `input_text`. Omit `date` ONLY for a mock " +
+				"taken today (6am-Toronto logical date); pass an explicit `date` to backfill. A " +
+				"mis-logged entry can be fixed with edit_mock.",
+		);
+
 		this.server.registerTool(
 			"get_entries",
 			{
@@ -160,6 +187,17 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				"to fix a mis-dated backfill.",
 		);
 
+		this.registerEditTool(
+			adapter("tcf-mock-entry"),
+			"edit_mock",
+			"Correct a TCF mock entry by its `key` (the YYYY-MM-DD-HHMMSS stem). Change mock_id, " +
+				"score, questions_total, or notes; passing `misses` or `tasks` REPLACES the whole " +
+				"array (send the full corrected list, not a delta). The section/payload rules still " +
+				"apply after the edit (MCQ needs misses+questions_total, writing needs tasks). " +
+				"Passing `date` moves the entry to that logical date (same internal id, new file " +
+				"path) — use this to fix a mis-dated backfill.",
+		);
+
 		this.server.registerTool(
 			"delete_entry",
 			{
@@ -196,6 +234,27 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			async ({ start_date, end_date }) => {
 				const entries = await listEntries(this.bucket, start_date, end_date, "nutrition-entry");
 				return json({ days: dailyTotals(entries as NutritionEntry[]) });
+			},
+		);
+
+		this.server.registerTool(
+			"get_mock_stats",
+			{
+				description:
+					"TCF mock analytics for [start_date, end_date] inclusive. For reading/listening: " +
+					"category distribution, front/mid/back-third distribution (the fatigue signal, by " +
+					"q_number), and score trend across mocks. For writing: criterion distribution and " +
+					"per-task score trend (which task consistently drags). Omit `section` for all " +
+					"sections; pass it to scope to one.",
+				inputSchema: {
+					start_date: dateSchema,
+					end_date: dateSchema,
+					section: mockSectionSchema.optional(),
+				},
+			},
+			async ({ start_date, end_date, section }) => {
+				const entries = await listEntries(this.bucket, start_date, end_date, "tcf-mock-entry");
+				return json(mockStats(entries as TcfMockEntry[], section as MockSection | undefined));
 			},
 		);
 	}
