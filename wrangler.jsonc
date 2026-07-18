@@ -25,10 +25,12 @@
 			},
 		],
 	},
-	"r2_buckets": [
+	"d1_databases": [
 		{
-			"binding": "BUCKET",
-			"bucket_name": "life-hub",
+			"binding": "DB",
+			"database_name": "life-hub",
+			"database_id": "ea1daf53-ac23-4ce7-975e-1cbadcdb67fb",
+			"migrations_dir": "migrations",
 		},
 	],
 	"kv_namespaces": [

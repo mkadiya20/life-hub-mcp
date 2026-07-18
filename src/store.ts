@@ -1,98 +1,168 @@
 /**
- * R2 storage operations. Pure functions over an R2Bucket so they stay decoupled
- * from the MCP agent and easy to test.
+ * D1 storage. Pure functions over a D1Database. Each entry is one header row + zero or more
+ * child-table row sets (shapes owned by the adapter's toRows/fromRows). Log types correlate by
+ * the shared `logical_date` column, no cross-table FKs.
+ *
+ * D1 doesn't enforce declared FKs, so child rows are deleted explicitly (never via ON DELETE
+ * CASCADE); each write is one db.batch([...]) (an implicit transaction).
  */
-import {
-	deserialize,
-	type Entry,
-	entriesPrefix,
-	entryKey,
-	type EntryType,
-	serialize,
-	suffixStem,
-} from "@/entry";
-import { adapter, bodyLineFor, registry } from "@/registry";
+import { type Entry, type EntryType, suffixStem } from "@/entry";
+import { adapter, registry } from "@/registry";
+import type { ChildRows, PreparedWrite, Row } from "@/rows";
 
-export async function putEntry(bucket: R2Bucket, key: string, entry: Entry): Promise<string> {
-	await bucket.put(key, serialize(entry, bodyLineFor(entry)), {
-		httpMetadata: { contentType: "text/markdown; charset=utf-8" },
-	});
-	return key;
+/** The header-id FK column for a child table: `meal_id` (nutrition) or `mock_id_fk` (mocks). */
+function childFk(table: string): string {
+	return table.startsWith("meal_") ? "meal_id" : "mock_id_fk";
 }
 
-/** Resolve a stem to an R2 key that no entry occupies, appending `-N` on collision so we
- * never silently overwrite a distinct entry (spec invariant). Same-second collisions are
- * effectively impossible for one manual user, so the probe almost always stops at the base
- * key; the suffix path only fires when a relocate/backfill lands on an occupied stem. */
-export async function freeKey(
-	bucket: R2Bucket,
-	folder: string,
-	date: string,
-	stem: string,
-): Promise<{ key: string; stem: string }> {
-	let candidate = stem;
-	for (let n = 2; ; n++) {
-		const key = entryKey(folder, date, candidate);
-		if (!(await bucket.head(key))) {
-			return { key, stem: candidate };
+function insertStmt(db: D1Database, table: string, row: Row): D1PreparedStatement {
+	const cols = Object.keys(row);
+	const placeholders = cols.map(() => "?").join(", ");
+	const sql = `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${placeholders})`;
+	return db.prepare(sql).bind(...cols.map((c) => row[c]));
+}
+
+function deleteChildStatements(db: D1Database, type: EntryType, id: string): D1PreparedStatement[] {
+	return adapter(type).childTables.map((table) =>
+		db.prepare(`DELETE FROM ${table} WHERE ${childFk(table)} = ?`).bind(id),
+	);
+}
+
+/** Clear the entry's child tables, then insert the new rows (used by insert + update). */
+function childStatements(
+	db: D1Database,
+	type: EntryType,
+	id: string,
+	children: PreparedWrite["children"],
+): D1PreparedStatement[] {
+	const stmts = deleteChildStatements(db, type, id);
+	for (const { table, rows } of children) {
+		for (const row of rows) stmts.push(insertStmt(db, table, row));
+	}
+	return stmts;
+}
+
+/**
+ * Insert a new entry. Honors "never silently overwrite a distinct entry": on a UNIQUE stem
+ * collision (astronomically rare for one manual user) the stem is bumped `-N` and retried.
+ */
+export async function insertEntry(db: D1Database, entry: Entry): Promise<string> {
+	const a = adapter(entry.type);
+	for (let n = 1; ; n++) {
+		const prepared = a.toRows(entry);
+		try {
+			await db.batch([
+				insertStmt(db, a.table, prepared.header),
+				...childStatements(db, entry.type, entry.id, prepared.children),
+			]);
+			return entry.stem;
+		} catch (err) {
+			if (n < 5 && isStemCollision(err)) {
+				entry.stem = suffixStem(baseStem(entry.stem), n + 1);
+				continue;
+			}
+			throw err;
 		}
-		candidate = suffixStem(stem, n);
 	}
 }
 
-export async function deleteEntry(bucket: R2Bucket, key: string): Promise<void> {
-	await bucket.delete(key);
+/** Overwrite an entry by id (edit). Sets `updated_at`; replaces child rows wholesale. */
+export async function updateEntry(db: D1Database, entry: Entry): Promise<void> {
+	const a = adapter(entry.type);
+	const prepared = a.toRows(entry);
+	const header: Row = { ...prepared.header, updated_at: new Date().toISOString() };
+	const cols = Object.keys(header).filter((c) => c !== "id");
+	const assignments = cols.map((c) => `${c} = ?`).join(", ");
+	const update = db
+		.prepare(`UPDATE ${a.table} SET ${assignments} WHERE id = ?`)
+		.bind(...cols.map((c) => header[c]), entry.id);
+	await db.batch([update, ...childStatements(db, entry.type, entry.id, prepared.children)]);
 }
 
-/** Returns null if the key is absent. */
-export async function getEntry(bucket: R2Bucket, key: string): Promise<Entry | null> {
-	const object = await bucket.get(key);
-	if (!object) {
-		return null;
-	}
-	return deserialize(await object.text());
+/** Load one entry by its ULID id. Returns null if absent. */
+export async function getEntry(db: D1Database, type: EntryType, id: string): Promise<Entry | null> {
+	const a = adapter(type);
+	const header = await db.prepare(`SELECT * FROM ${a.table} WHERE id = ?`).bind(id).first<Row>();
+	if (!header) return null;
+	const children = await fetchChildren(db, type, [id]);
+	return a.fromRows(header, children[id] ?? {}) as Entry;
 }
 
-/** Entries with a logical date in [startDate, endDate] inclusive. A given type prefix-lists
- * that one folder; no type lists every type's folder and merges. The date sorts lexically in
- * the key, so this prefix-lists rather than scanning the whole bucket. */
+/** Delete one entry by id (header + its child rows). Returns whether a row existed. */
+export async function deleteEntry(db: D1Database, type: EntryType, id: string): Promise<boolean> {
+	const a = adapter(type);
+	const stmts = deleteChildStatements(db, type, id);
+	stmts.push(db.prepare(`DELETE FROM ${a.table} WHERE id = ?`).bind(id));
+	const results = await db.batch(stmts);
+	// header delete is last; its meta.changes tells us whether the entry existed
+	return (results[results.length - 1]?.meta.changes ?? 0) > 0;
+}
+
+/** Entries with a logical date in [startDate, endDate] inclusive (all types if `type` omitted),
+ * children batch-fetched by header id, sorted by logged_at. */
 export async function listEntries(
-	bucket: R2Bucket,
+	db: D1Database,
 	startDate: string,
 	endDate: string,
 	type?: EntryType,
 ): Promise<Entry[]> {
-	const folders = type ? [adapter(type).folder] : Object.values(registry).map((a) => a.folder);
+	const types = type ? [type] : (Object.keys(registry) as EntryType[]);
+	const entries: Entry[] = [];
 
-	const keys: string[] = [];
-	for (const folder of folders) {
-		let cursor: string | undefined;
-		do {
-			const page = await bucket.list({ prefix: entriesPrefix(folder), cursor });
-			for (const o of page.objects) {
-				const date = dateFromKey(o.key);
-				if (date !== null && date >= startDate && date <= endDate) {
-					keys.push(o.key);
-				}
-			}
-			cursor = page.truncated ? page.cursor : undefined;
-		} while (cursor);
+	for (const t of types) {
+		const a = adapter(t);
+		const { results } = await db
+			.prepare(
+				`SELECT * FROM ${a.table} WHERE logical_date >= ? AND logical_date <= ? ORDER BY logged_at`,
+			)
+			.bind(startDate, endDate)
+			.all<Row>();
+		if (results.length === 0) continue;
+		const children = await fetchChildren(
+			db,
+			t,
+			results.map((r) => String(r.id)),
+		);
+		for (const header of results) {
+			entries.push(a.fromRows(header, children[String(header.id)] ?? {}) as Entry);
+		}
 	}
 
-	const entries = await Promise.all(
-		keys.map(async (key) => {
-			const object = await bucket.get(key);
-			return object ? deserialize(await object.text()) : null;
-		}),
-	);
-
-	return entries
-		.filter((e): e is Entry => e !== null && (!type || e.type === type))
-		.sort((a, b) => a.logged_at.localeCompare(b.logged_at));
+	return entries.sort((x, y) => x.logged_at.localeCompare(y.logged_at));
 }
 
-/** Extract the logical date segment from an entry key. */
-function dateFromKey(key: string): string | null {
-	const match = key.match(/\/entries\/(\d{4}-\d{2}-\d{2})\//);
-	return match ? match[1] : null;
+/** Child rows for a set of header ids, grouped as { [headerId]: { [table]: rows } }. */
+async function fetchChildren(
+	db: D1Database,
+	type: EntryType,
+	ids: string[],
+): Promise<Record<string, ChildRows>> {
+	const out: Record<string, ChildRows> = {};
+	if (ids.length === 0) return out;
+	const a = adapter(type);
+	const placeholders = ids.map(() => "?").join(", ");
+
+	for (const table of a.childTables) {
+		const fk = childFk(table);
+		const { results } = await db
+			.prepare(`SELECT * FROM ${table} WHERE ${fk} IN (${placeholders})`)
+			.bind(...ids)
+			.all<Row>();
+		for (const row of results) {
+			const parent = String(row[fk]);
+			(out[parent] ??= {})[table] ??= [];
+			out[parent][table].push(row);
+		}
+	}
+	return out;
+}
+
+function isStemCollision(err: unknown): boolean {
+	const msg = err instanceof Error ? err.message : String(err);
+	return /UNIQUE|constraint/i.test(msg) && /stem/i.test(msg);
+}
+
+/** Strip an existing `-N` collision suffix (only one trailing a full HHMMSS, so the time survives). */
+function baseStem(stem: string): string {
+	return stem.replace(/^(\d{4}-\d{2}-\d{2}-\d{6})-\d+$/, "$1");
 }

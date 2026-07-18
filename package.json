@@ -7,6 +7,8 @@
 		"dev": "wrangler dev",
 		"start": "wrangler dev",
 		"cf-typegen": "wrangler types",
+		"db:migrate:local": "wrangler d1 migrations apply life-hub --local",
+		"db:migrate:remote": "wrangler d1 migrations apply life-hub --remote",
 		"lint": "oxlint",
 		"lint:fix": "oxlint --fix",
 		"format": "oxfmt --write .",
@@ -22,7 +24,6 @@
 		"hono": "^4.12.27",
 		"octokit": "^5.0.5",
 		"ulid": "^3.0.2",
-		"yaml": "^2.9.0",
 		"zod": "^4.4.3"
 	},
 	"devDependencies": {

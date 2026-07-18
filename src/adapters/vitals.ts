@@ -3,6 +3,15 @@
 import { z } from "zod";
 import type { Envelope } from "@/entry";
 import type { Adapter } from "@/registry";
+import type { ChildRows, PreparedWrite, Row, TableSchema } from "@/rows";
+import {
+	ENVELOPE_COLUMNS,
+	envelopeFromColumns,
+	envelopeToColumns,
+	numOrNull,
+	orNull,
+	strOrNull,
+} from "@/rows";
 import { dateSchema, inputTextSchema } from "@/schema";
 
 export interface VitalsBody {
@@ -84,22 +93,79 @@ function applyVitalsEdit(entry: VitalsEntry, patch: EditVitalsInput): VitalsEntr
 	return merged;
 }
 
-function vitalsBodyLine(e: VitalsEntry): string {
-	const parts: string[] = [];
-	if (e.systolic_mmhg !== undefined && e.diastolic_mmhg !== undefined) {
-		parts.push(`BP ${e.systolic_mmhg}/${e.diastolic_mmhg} mmHg`);
-	}
-	if (e.resting_hr_bpm !== undefined) parts.push(`RHR ${e.resting_hr_bpm} bpm`);
-	return `Vitals — ${parts.join(", ")}`;
+function toVitalsRows(e: VitalsEntry): PreparedWrite {
+	return {
+		header: {
+			...envelopeToColumns(e),
+			systolic_mmhg: orNull(e.systolic_mmhg),
+			diastolic_mmhg: orNull(e.diastolic_mmhg),
+			resting_hr_bpm: orNull(e.resting_hr_bpm),
+			notes: orNull(e.notes),
+			input_text: orNull(e.input_text),
+		},
+		children: [],
+	};
 }
+
+function vitalsFromRows(header: Row, _children: ChildRows): VitalsEntry {
+	return {
+		...envelopeFromColumns(header, "vitals-entry"),
+		type: "vitals-entry",
+		systolic_mmhg: numOrNull(header.systolic_mmhg),
+		diastolic_mmhg: numOrNull(header.diastolic_mmhg),
+		resting_hr_bpm: numOrNull(header.resting_hr_bpm),
+		notes: strOrNull(header.notes),
+		input_text: strOrNull(header.input_text),
+	};
+}
+
+const logDescription =
+	"Log a vitals reading as one immutable entry: blood pressure and/or resting heart " +
+	"rate. Provide `systolic_mmhg` + `diastolic_mmhg` together (both or neither) and/or " +
+	"`resting_hr_bpm`; at least one measurement is required. `notes` optional. Pass the " +
+	"user's message verbatim as `input_text` if they gave one. Omit `date` ONLY when " +
+	"logging a reading taken right now (6am-Toronto logical date); pass an explicit " +
+	"`date` to backfill an earlier day. A mis-dated entry can be moved later with " +
+	"edit_vitals.";
+
+const editDescription =
+	"Correct a vitals entry by its `id` (the ULID from log_vitals/get_entries). Change " +
+	"systolic_mmhg, diastolic_mmhg, resting_hr_bpm, or notes; blood pressure stays " +
+	"all-or-nothing and the entry must keep at least one measurement. A normal edit leaves " +
+	"the date untouched; pass `date` ONLY to move a mis-dated entry to a different logical " +
+	"date.";
+
+const schema: TableSchema = {
+	table: "vitals",
+	purpose: "one row per vitals reading (blood pressure and/or resting heart rate)",
+	columns: [
+		...ENVELOPE_COLUMNS,
+		{ name: "systolic_mmhg", type: "REAL", note: "BP systolic; NULL unless BP recorded" },
+		{ name: "diastolic_mmhg", type: "REAL", note: "BP diastolic; NULL unless BP recorded" },
+		{ name: "resting_hr_bpm", type: "REAL", note: "resting heart rate; NULL if not recorded" },
+		{ name: "notes", type: "TEXT", note: "optional" },
+		{ name: "input_text", type: "TEXT", note: "user's original message, or NULL" },
+	],
+	examples: [
+		{
+			question: "blood-pressure readings where systolic was elevated",
+			sql: "SELECT logical_date, systolic_mmhg, diastolic_mmhg FROM vitals WHERE systolic_mmhg >= 130 ORDER BY logical_date",
+		},
+	],
+};
 
 export const vitalsAdapter: Adapter<VitalsBody, LogVitalsInput, EditVitalsInput> = {
 	type: "vitals-entry",
-	folder: "Vitals",
+	table: "vitals",
+	childTables: [],
 	tags: ["health/vitals"],
 	logInput: logVitalsInput,
 	editInput: editVitalsInput,
+	logDescription,
+	editDescription,
+	schema,
 	toBody: toVitalsBody,
 	applyEdit: applyVitalsEdit,
-	bodyLine: vitalsBodyLine,
+	toRows: toVitalsRows,
+	fromRows: vitalsFromRows,
 };

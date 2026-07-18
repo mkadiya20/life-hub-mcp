@@ -11,6 +11,15 @@
 import { z } from "zod";
 import type { Envelope } from "@/entry";
 import type { Adapter } from "@/registry";
+import type { ChildRows, PreparedWrite, Row, TableSchema } from "@/rows";
+import {
+	ENVELOPE_COLUMNS,
+	envelopeFromColumns,
+	envelopeToColumns,
+	numOrNull,
+	orNull,
+	strOrNull,
+} from "@/rows";
 import { dateSchema, inputTextSchema } from "@/schema";
 
 export type MockSection = "reading" | "listening" | "writing";
@@ -195,15 +204,6 @@ export function applyMockEdit(entry: TcfMockEntry, patch: EditMockInput): TcfMoc
 	return merged;
 }
 
-function mockBodyLine(e: TcfMockEntry): string {
-	const label = `${e.section[0].toUpperCase()}${e.section.slice(1)}`;
-	if (isMcq(e.section)) {
-		const n = e.misses?.length ?? 0;
-		return `${label} — ${e.mock_id}: ${e.score}/699, ${n} miss${n === 1 ? "" : "es"}`;
-	}
-	return `${label} — ${e.mock_id}: ${e.score}/20`;
-}
-
 // --- Read aggregation -------------------------------------------------------------------
 
 type Third = "front" | "mid" | "back";
@@ -321,13 +321,219 @@ export function mockStats(entries: TcfMockEntry[], section?: MockSection): MockS
 	return { mcq, writing };
 }
 
+// --- D1 row (de)serialization ------------------------------------------------------------
+
+function toMockRows(e: TcfMockEntry): PreparedWrite {
+	const header: Row = {
+		...envelopeToColumns(e),
+		mock_id: e.mock_id,
+		section: e.section,
+		score: e.score,
+		questions_total: orNull(e.questions_total),
+		notes: orNull(e.notes),
+		input_text: orNull(e.input_text),
+	};
+
+	const children: PreparedWrite["children"] = [];
+	if (isMcq(e.section)) {
+		children.push({
+			table: "mock_misses",
+			rows: (e.misses ?? []).map((m, i) => ({
+				mock_id_fk: e.id,
+				seq: i,
+				q_number: m.q_number,
+				result: m.result,
+				category: m.category,
+				key_term: orNull(m.key_term),
+				note: orNull(m.note),
+			})),
+		});
+	} else {
+		const tasks = e.tasks ?? [];
+		children.push({
+			table: "mock_tasks",
+			rows: tasks.map((t) => ({
+				mock_id_fk: e.id,
+				task_number: t.task_number,
+				task_score: t.task_score,
+				note: orNull(t.note),
+			})),
+		});
+		children.push({
+			table: "mock_task_weaknesses",
+			rows: tasks.flatMap((t) =>
+				t.weaknesses.map((criterion) => ({
+					mock_id_fk: e.id,
+					task_number: t.task_number,
+					criterion,
+				})),
+			),
+		});
+	}
+	return { header, children };
+}
+
+function mockFromRows(header: Row, children: ChildRows): TcfMockEntry {
+	const section = header.section as MockSection;
+	const base = {
+		...envelopeFromColumns(header, "tcf-mock-entry"),
+		type: "tcf-mock-entry" as const,
+		mock_id: String(header.mock_id),
+		section,
+		score: Number(header.score),
+		questions_total: numOrNull(header.questions_total),
+		notes: strOrNull(header.notes),
+		input_text: strOrNull(header.input_text),
+	};
+
+	if (isMcq(section)) {
+		const misses: TcfMiss[] = (children.mock_misses ?? [])
+			.slice()
+			.sort((a, b) => Number(a.seq) - Number(b.seq))
+			.map((r) => ({
+				q_number: Number(r.q_number),
+				result: r.result as TcfMiss["result"],
+				category: r.category as TcfMiss["category"],
+				key_term: strOrNull(r.key_term),
+				note: strOrNull(r.note),
+			}));
+		return { ...base, misses };
+	}
+
+	// writing: rebuild tasks[], attaching weaknesses grouped by task_number.
+	const weaknessesByTask = new Map<number, string[]>();
+	for (const w of children.mock_task_weaknesses ?? []) {
+		const tn = Number(w.task_number);
+		const list = weaknessesByTask.get(tn) ?? [];
+		list.push(String(w.criterion));
+		weaknessesByTask.set(tn, list);
+	}
+	const tasks: TcfTask[] = (children.mock_tasks ?? [])
+		.slice()
+		.sort((a, b) => Number(a.task_number) - Number(b.task_number))
+		.map((r) => {
+			const tn = Number(r.task_number);
+			return {
+				task_number: tn,
+				task_score: Number(r.task_score),
+				weaknesses: (weaknessesByTask.get(tn) ?? []) as TcfTask["weaknesses"],
+				note: strOrNull(r.note),
+			};
+		});
+	return { ...base, tasks };
+}
+
+const logDescription =
+	"Log one French TCF mock-exam result as an immutable entry. `mock_id` is the mock's " +
+	"label (e.g. BonTCF-CE-03); `section` is reading | listening | writing; `score` is " +
+	"0–699 for reading/listening or /20 for writing. Body branches by section: for " +
+	"READING/LISTENING pass `questions_total` and a `misses[]` array of ONLY the wrong/" +
+	"slow questions — each { q_number (1-based, the fatigue signal), result (wrong|slow), " +
+	"category, key_term?, note? }. YOU assign `category` from the user's raw recall: " +
+	"speed | vocab | inference | grammar | distractor | detail | mishearing | other " +
+	"(detail/mishearing are listening-flavored; `other` is a last resort). NEVER tag " +
+	"fatigue — it is derived from q_number, not a category. For WRITING pass a `tasks[]` " +
+	"array of { task_number, task_score, weaknesses[] (task_response|coherence|" +
+	"vocab_range|grammar|register|other), note? } — do NOT pass misses/questions_total. " +
+	"Pass the user's raw notes verbatim as `input_text`. Omit `date` ONLY for a mock " +
+	"taken today (6am-Toronto logical date); pass an explicit `date` to backfill. A " +
+	"mis-logged entry can be fixed with edit_mock.";
+
+const editDescription =
+	"Correct a TCF mock entry by its `id` (the ULID from log_mock/get_entries). Change " +
+	"mock_id, score, questions_total, or notes; passing `misses` or `tasks` REPLACES the " +
+	"whole array (send the full corrected list, not a delta). The section/payload rules " +
+	"still apply after the edit (MCQ needs misses+questions_total, writing needs tasks). " +
+	"A normal edit leaves the date untouched; pass `date` ONLY to move a mis-dated entry " +
+	"to a different logical date.";
+
+const schema: TableSchema = {
+	table: "mocks",
+	purpose: "one row per TCF mock exam; body branches by section (MCQ vs writing)",
+	columns: [
+		...ENVELOPE_COLUMNS,
+		{ name: "mock_id", type: "TEXT", note: "human label, e.g. BonTCF-CE-03" },
+		{ name: "section", type: "TEXT" },
+		{ name: "score", type: "REAL", note: "0-699 for reading/listening, /20 for writing" },
+		{ name: "questions_total", type: "INTEGER", note: "MCQ only; NULL for writing" },
+		{ name: "notes", type: "TEXT", note: "optional" },
+		{ name: "input_text", type: "TEXT", note: "user's raw notes, or NULL" },
+	],
+	enums: { section: ["reading", "listening", "writing"] },
+	children: [
+		{
+			table: "mock_misses",
+			purpose: "reading/listening only: one row per wrong/slow question (NOT all questions)",
+			columns: [
+				{ name: "mock_id_fk", type: "TEXT", note: "FK -> mocks.id" },
+				{ name: "seq", type: "INTEGER", note: "order within the mock (0-based)" },
+				{ name: "q_number", type: "INTEGER", note: "1-based; front/mid/back third = fatigue" },
+				{ name: "result", type: "TEXT" },
+				{ name: "category", type: "TEXT", note: "you assign it; fatigue is NOT a category" },
+				{ name: "key_term", type: "TEXT", note: "the word/connector that broke it, or NULL" },
+				{ name: "note", type: "TEXT", note: "optional" },
+			],
+			enums: {
+				result: ["wrong", "slow"],
+				category: [
+					"speed",
+					"vocab",
+					"inference",
+					"grammar",
+					"distractor",
+					"detail",
+					"mishearing",
+					"other",
+				],
+			},
+		},
+		{
+			table: "mock_tasks",
+			purpose: "writing only: one row per writing task",
+			columns: [
+				{ name: "mock_id_fk", type: "TEXT", note: "FK -> mocks.id" },
+				{ name: "task_number", type: "INTEGER", note: "1-based" },
+				{ name: "task_score", type: "REAL", note: "this task's raw score" },
+				{ name: "note", type: "TEXT", note: "optional" },
+			],
+		},
+		{
+			table: "mock_task_weaknesses",
+			purpose: "writing only: rubric weaknesses per task (one row per criterion)",
+			columns: [
+				{ name: "mock_id_fk", type: "TEXT", note: "FK -> mocks.id (with task_number)" },
+				{ name: "task_number", type: "INTEGER", note: "FK -> mock_tasks.task_number" },
+				{ name: "criterion", type: "TEXT", note: "rubric dimension" },
+			],
+			enums: {
+				criterion: ["task_response", "coherence", "vocab_range", "grammar", "register", "other"],
+			},
+		},
+	],
+	examples: [
+		{
+			question: "reading/listening score trend",
+			sql: "SELECT logical_date, mock_id, score FROM mocks WHERE section IN ('reading','listening') ORDER BY logical_date",
+		},
+		{
+			question: "which miss categories are most common",
+			sql: "SELECT category, COUNT(*) n FROM mock_misses GROUP BY category ORDER BY n DESC",
+		},
+	],
+};
+
 export const tcfMockAdapter: Adapter<TcfMockBody, LogMockInput, EditMockInput> = {
 	type: "tcf-mock-entry",
-	folder: "TCF Mocks",
+	table: "mocks",
+	childTables: ["mock_misses", "mock_tasks", "mock_task_weaknesses"],
 	tags: ["french/tcf"],
 	logInput: logMockInput,
 	editInput: editMockInput,
+	logDescription,
+	editDescription,
+	schema,
 	toBody: toMockBody,
 	applyEdit: applyMockEdit,
-	bodyLine: mockBodyLine,
+	toRows: toMockRows,
+	fromRows: mockFromRows,
 };

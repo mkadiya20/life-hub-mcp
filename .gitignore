@@ -177,3 +177,6 @@ dist
 
 # Claude Code
 .claude/
+
+backups/
+migrations/
