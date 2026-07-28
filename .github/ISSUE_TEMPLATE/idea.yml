@@ -1,0 +1,69 @@
+name: Idea
+description: A someday idea — cool to have, not a must-have.
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For tangent ideas worth keeping but not committing to.
+
+        **Not for stage-scoped decisions** — those stay in the handoff docs
+        (`garmin-sync-stage*.md`), where the surrounding context makes them make sense.
+        This tracker is for cross-cutting "someday" work that isn't attached to a stage.
+
+        Only the first field is required. Capture the idea now, fill in the rest later.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: One or two lines — what it is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it's interesting
+      description: >-
+        The problem it solves or the thing it unlocks. Write it for future-you with zero
+        context — six months from now the one-line title alone won't be enough.
+    validations:
+      required: false
+
+  - type: textarea
+    id: trigger
+    attributes:
+      label: Trigger — what promotes this from "someday" to "now"
+      description: >-
+        A condition, not a priority. Most ideas here are gated on something becoming true;
+        naming that beats ranking importance, because you can scan the backlog and ask
+        "has anything become true?"
+      placeholder: >-
+        e.g. "once Garmin's HRV onboarding completes and baseline populates" /
+        "if the 10am sync proves too early in practice" /
+        "only if a second manual sleep field ever appears"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: Rough sense of cost — enough to tell an afternoon from a project.
+      options:
+        - afternoon
+        - weekend
+        - multi-session
+        - unknown
+    validations:
+      required: false
+
+  - type: input
+    id: related
+    attributes:
+      label: Related
+      description: Handoff doc section, issue, or file this came from.
+      placeholder: e.g. garmin-sync-stage3.md § Supporting pieces
+    validations:
+      required: false
