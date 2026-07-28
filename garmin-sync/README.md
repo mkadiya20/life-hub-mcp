@@ -19,7 +19,6 @@ src/garmin_sync/
   r2.py            # R2 REST client: get/put/delete (Bearer token, no S3 SigV4/boto3)
   sync.py          # orchestration + CLI
 tests/             # pytest for the correctness-critical pure functions
-probe.py           # ad-hoc field-discovery script (kept for reference)
 samples/  raw/     # gitignored (personal health data)
 ```
 

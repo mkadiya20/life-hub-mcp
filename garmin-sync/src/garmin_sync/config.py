@@ -69,9 +69,9 @@ def _require(env: dict[str, str | None], *keys: str) -> list[str]:
 def load_config(*, require_d1: bool = True) -> Config:
     """Read .env and build a validated Config.
 
-    `require_d1=False` lets Garmin-only flows (e.g. a dry field probe) run without the
-    Cloudflare D1 credentials present. R2 is always required. R2's account id reuses
-    `LIFEHUB_D1_ACCOUNT_ID` (same Cloudflare account, no reason to duplicate it in .env).
+    `require_d1=False` lets `--dry-run` work without the Cloudflare D1 credentials present.
+    R2 is always required. R2's account id reuses `LIFEHUB_D1_ACCOUNT_ID` (same Cloudflare
+    account, no reason to duplicate it in .env).
     """
     load_dotenv(ENV_PATH)
     env = {
