@@ -98,7 +98,7 @@ absent fields are `NULL`, never `0`.
 
 Three path-filtered workflows, so a change to one half never triggers the other:
 
-- `ci.yml` — TS lint/typecheck + deploy to Workers. Paths: `src/**`, `package.json`, etc.
+- `ci.yml` — TS lint/typecheck/vitest + deploy to Workers. Paths: `src/**`, `package.json`, etc.
 - `garmin-sync-ci.yml` — pytest + ruff. Paths: `garmin-sync/**`.
 - `garmin-sync.yml` — the actual sync. `schedule` (`0 14 * * *` = 10:00 Toronto EDT) +
   `workflow_dispatch`. **Deliberately no push trigger** — every run touches Garmin's
@@ -116,10 +116,12 @@ that user's login/2FA and would break the pipeline silently.
 
 - **Independently shippable ideas → GitHub issues** (`idea` label, `next` when promoted). The
   issue template is at `.github/ISSUE_TEMPLATE/idea.yml`.
-- **One outcome with interdependent parts → a plan doc**, deleted once shipped, with its durable
-  decisions folded into code comments, this file, or issues.
-- Issues must be **self-contained**: working notes get deleted, so an issue referencing one
-  becomes a dangling pointer. Reference code, migrations, and tests instead.
+- **One outcome with interdependent parts → a plan doc** in `plans/`, named
+  `<issue>-<slug>.md` so it points back at the ticket it executes. Kept after shipping as a
+  reference for why the change took the shape it did.
+- Issues must still be **self-contained**. A plan is a record of one change; the issue is the
+  durable statement of the problem. Reference code, migrations, and tests from an issue, not
+  the plan doc.
 
 ## Conventions
 

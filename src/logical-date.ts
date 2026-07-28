@@ -62,6 +62,13 @@ function previousCalendarDate(year: number, month: number, day: number): string 
 	return formatCalendarDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
 }
 
+function nextCalendarDate(date: string): string {
+	const [year, month, day] = date.split("-").map(Number);
+	const d = new Date(Date.UTC(year, month - 1, day));
+	d.setUTCDate(d.getUTCDate() + 1);
+	return formatCalendarDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+
 /** Logical date (YYYY-MM-DD) for an instant, applying the 6am rule. Defaults to now. */
 export function logicalDate(instant: Date = new Date()): string {
 	const wall = toTorontoWallClock(instant);
@@ -69,6 +76,19 @@ export function logicalDate(instant: Date = new Date()): string {
 		return previousCalendarDate(wall.year, wall.month, wall.day);
 	}
 	return formatCalendarDate(wall.year, wall.month, wall.day);
+}
+
+/**
+ * Wake date of the sleep a dose taken now precedes — the key into the `sleep` table, whose
+ * `logical_date` is wake-date, NOT the 6am rule this builds on.
+ *
+ * The 6am rule already pulls a post-midnight instant back to the previous date, so both an
+ * 11pm and a 1am dose share a logical date; the night they precede is the day after it.
+ * Deliberately its own export: the two rules disagree by a day for every realistic dose time,
+ * so a shared function would be a silent off-by-one waiting to happen.
+ */
+export function melatoninNight(instant: Date = new Date()): string {
+	return nextCalendarDate(logicalDate(instant));
 }
 
 /**
