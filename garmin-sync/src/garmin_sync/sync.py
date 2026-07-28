@@ -81,6 +81,9 @@ def run(
     skipped = 0
     for cdate in _dates_to_sync(target, backfill):
         if from_archive:
+            # Archives are keyed by the DERIVED logical_date, so cdate is read as one here.
+            # Live mode below sends cdate to Garmin as a calendarDate instead. The two spaces
+            # coincide on every night seen so far but are not guaranteed to.
             raw = load_archived(r2, cdate)
             if raw is None:
                 print(f"[{cdate}] no archive at {raw_key(cdate)} — skipping.")
@@ -133,7 +136,8 @@ def main() -> None:
         "--from-archive",
         action="store_true",
         help="re-extract from the R2 raw archive instead of calling Garmin (backfill new "
-        "columns for already-captured nights; HRV columns stay NULL)",
+        "columns for already-captured nights; HRV columns stay NULL). Archives are keyed by "
+        "logical (wake) date, so --date is read as one",
     )
     args = parser.parse_args()
     raise SystemExit(run(args.date, args.backfill, args.dry_run, args.from_archive))
