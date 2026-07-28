@@ -125,8 +125,20 @@ that user's login/2FA and would break the pipeline silently.
 
 ## Conventions
 
-- Comments state current facts, not project history. No "Stage N", no narration of what a thing
-  used to be. If a comment would go stale, it probably shouldn't exist.
+- Comments state current facts, not project history. If a comment would go stale, it probably
+  shouldn't exist. **Delete on sight**, no exceptions asked for:
+  - **Dated phrasing** — "so far", "used to", "previously", "no longer", "Stage N". A reader six
+    months out has no way to check whether it's still true.
+  - **The bug it now prevents.** The fix is the diff; the guard is the test name. A comment
+    describing the old wrong behaviour outlives the behaviour.
+  - **Rules already stated elsewhere.** Say it in one place. A second copy is a second thing to
+    keep in sync, and the copies diverge silently.
+  - **Justification against unbuilt work.** Pointing at an open issue dates the comment to that
+    issue's lifetime and reads as speculation once it ships or closes.
+
+  What survives: what the code does *now* and what a reader would get wrong without being told.
+  A docstring on a function whose neighbours have one-liners should be a one-liner too.
+  `scripts/check-comment-staleness.sh` catches the first bullet mechanically; the rest is a read.
 - Discuss approach before large changes; the user reviews architecture first.
 - Keep each layer independently testable.
 - No secrets in code — Worker bindings/secrets, `.env` locally (gitignored), GitHub Secrets in CI.
