@@ -19,7 +19,7 @@ src/garmin_sync/
   r2.py            # R2 REST client: get/put/delete (Bearer token, no S3 SigV4/boto3)
   sync.py          # orchestration + CLI
 tests/             # pytest for the correctness-critical pure functions
-probe.py           # Stage 1 field-discovery script (kept for reference)
+probe.py           # ad-hoc field-discovery script (kept for reference)
 samples/  raw/     # gitignored (personal health data)
 ```
 
@@ -101,7 +101,7 @@ ruff check src tests
   tz, so they still join on `logical_date`.
 - Both the Garmin session token and the raw archive live in R2 now (`garmin-sync/session/
   garmin_tokens.json`, `garmin-sync/raw/<logical_date>.json.gz`) — local disk is no longer
-  read or written by the sync path. The local `raw/` directory from Stage 2 still exists on
-  disk as an untouched redundant copy; it's just not what the code reads from anymore.
+  read or written by the sync path. A local `raw/` directory may still exist from before the
+  move to R2; it's an untouched redundant copy, not what the code reads.
 - Intraday time-series (HR/HRV/stress/SpO2/movement curves) are **not** stored as columns —
   only the ~20 summary scalars. The gzipped raw archive keeps every field re-extractable.

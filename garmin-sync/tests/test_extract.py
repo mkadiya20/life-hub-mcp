@@ -1,6 +1,6 @@
 """Extraction + missing-night handling.
 
-The "full night" fixture is the real Stage 1 capture (samples/sleep-2026-07-25.json) when
+The "full night" fixture is a real captured payload (samples/sleep-2026-07-25.json) when
 present; otherwise a trimmed inline stand-in with the same shape, so the suite runs even
 though samples/ is gitignored.
 """
@@ -117,7 +117,7 @@ def test_absent_field_is_none_not_zero():
     assert row.total_sleep_s == 26700
 
 
-def test_stage2_5_new_fields():
+def test_expanded_summary_fields():
     row = extract_sleep_row(_full_night())
     assert row is not None
     # data-quality / finality

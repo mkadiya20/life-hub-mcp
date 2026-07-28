@@ -1,4 +1,4 @@
-"""Wake-date attribution — the correctness core of Stage 2.
+"""Wake-date attribution — the correctness core of the sync.
 
 These fixtures were computed from real America/Toronto wall-clock wake times, converted to the
 epoch-ms UTC instant Garmin stores in `sleepEndTimestampGMT`.

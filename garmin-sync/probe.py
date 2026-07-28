@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Garmin Live API — Stage 1: authentication probe.
+"""Garmin Live API — authentication + field-discovery probe.
 
 Throwaway-grade. Two jobs only:
   1. Prove we can authenticate to Garmin from this machine (SSO + MFA, then silent
