@@ -35,14 +35,9 @@ def bedtime_offset_min(
 ) -> float | None:
     """Minutes of sleep onset from 18:00 Toronto on the eve of logical_date (no midnight wrap).
 
-    Measured on the WALL CLOCK: both sides are made naive before subtracting, so a DST
-    transition never enters the arithmetic. A fixed 11:50pm routine reads 350 every night of
-    the year, including the two transition nights — which is what makes a rolling standard
-    deviation of this column measure behaviour rather than the calendar.
-
-    The cost is that fall-back night maps 01:30 EDT and 01:30 EST, two distinct instants, to
-    the same 450. Correct for "what time did you go to bed", and nothing is lost: sleep_start_gmt
-    keeps the true instant, so absolute-time circadian phase stays derivable from it.
+    A clock position, not elapsed time: both sides are naive so a DST transition never enters
+    the arithmetic and a fixed bedtime reads the same all year. Fall-back night therefore maps
+    01:30 EDT and 01:30 EST to the same 450; sleep_start_gmt keeps the true instant.
     """
     if sleep_start_gmt_ms is None or logical_date is None:
         return None

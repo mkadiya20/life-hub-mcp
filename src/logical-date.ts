@@ -79,13 +79,10 @@ export function logicalDate(instant: Date = new Date()): string {
 }
 
 /**
- * Wake date of the sleep a dose taken now precedes — the key into the `sleep` table, whose
- * `logical_date` is wake-date, NOT the 6am rule this builds on.
- *
- * The 6am rule already pulls a post-midnight instant back to the previous date, so both an
- * 11pm and a 1am dose share a logical date; the night they precede is the day after it.
- * Deliberately its own export: the two rules disagree by a day for every realistic dose time,
- * so a shared function would be a silent off-by-one waiting to happen.
+ * Wake date of the night a dose taken now precedes — the key into `sleep`, which is keyed by
+ * wake date, not the 6am rule. The two disagree by a day at every realistic dose time: the 6am
+ * rule already pulls a post-midnight instant back, so both an 11pm and a 1am dose share a
+ * logical date, and the night they precede is the day after it.
  */
 export function melatoninNight(instant: Date = new Date()): string {
 	return nextCalendarDate(logicalDate(instant));

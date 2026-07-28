@@ -36,8 +36,6 @@ describe("melatoninNight — wake date of the night a dose precedes", () => {
 		expect(afterMidnight).toBe("2026-07-28");
 	});
 
-	// The failure this whole rule exists to prevent: reusing logicalDate() here filed every
-	// pre-bed dose one night early.
 	it("is NOT the 6am-rule logical date", () => {
 		const instant = at("2026-07-27T22:30:00-04:00");
 		expect(melatoninNight(instant)).not.toBe(logicalDate(instant));

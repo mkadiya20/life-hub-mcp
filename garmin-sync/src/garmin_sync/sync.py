@@ -27,11 +27,9 @@ from .r2 import R2Client
 def _dates_to_sync(
     target: str | None, backfill: int, now: datetime | None = None
 ) -> list[str]:
-    """Nights to pull, newest first. Anchors on TODAY so a morning run picks up the night that
-    just ended; the trailing window re-pulls older nights in case Garmin re-scored them.
-
-    The anchor is Toronto's date, not the runner's. GitHub runners are UTC and scheduled crons
-    are best-effort, so a sufficiently delayed run would otherwise shift the whole window a day.
+    """Nights to pull, newest first. Anchors on today so a morning run gets the night that just
+    ended, and on Toronto's date rather than the runner's — runners are UTC, and a cron that
+    fires late enough would otherwise shift the whole window a day.
     """
     anchor = (
         date.fromisoformat(target) if target else (now or datetime.now(TORONTO)).date()
@@ -81,9 +79,8 @@ def run(
     skipped = 0
     for cdate in _dates_to_sync(target, backfill):
         if from_archive:
-            # Archives are keyed by the DERIVED logical_date, so cdate is read as one here.
-            # Live mode below sends cdate to Garmin as a calendarDate instead. The two spaces
-            # coincide on every night seen so far but are not guaranteed to.
+            # Archives are keyed by logical_date, so cdate is read as one here; live mode below
+            # sends it to Garmin as a calendarDate instead.
             raw = load_archived(r2, cdate)
             if raw is None:
                 print(f"[{cdate}] no archive at {raw_key(cdate)} — skipping.")

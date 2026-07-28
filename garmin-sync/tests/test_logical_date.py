@@ -38,9 +38,8 @@ def test_post_midnight_wake_is_NOT_shifted_by_6am_rule():
 
 
 def test_block_spanning_midnight_is_filed_on_the_wake_date():
-    # Real 2026-07-21 night: asleep 23:13 on 07-20, awake 09:12 on 07-21, so the block spans
-    # midnight and the two ends fall on different dates. Attribution follows the END — filing
-    # it under the sleep-start date would be 2026-07-20. Garmin's own calendarDate agrees.
+    # Asleep 23:13 on 07-20, awake 09:12 on 07-21: the block's two ends fall on different
+    # dates, so only this shape distinguishes end-based attribution from start-based.
     asleep = _ms(datetime(2026, 7, 20, 23, 13, tzinfo=TOR))
     awake = _ms(datetime(2026, 7, 21, 9, 12, tzinfo=TOR))
 

@@ -1,6 +1,6 @@
-"""Archive key space: objects are keyed by the DERIVED logical (wake) date, never by Garmin's
-calendarDate. The two normally coincide, so a mismatch would stay invisible until the one night
-it mattered — pin it on a night where they differ.
+"""Archive key space: objects are keyed by the derived logical (wake) date, never by Garmin's
+calendarDate. Pinned on a night where the two differ, since that is the only case that can tell
+them apart.
 """
 
 from datetime import datetime
@@ -30,9 +30,7 @@ def _ms(dt: datetime) -> int:
 
 
 def _payload_with_diverging_dates() -> dict:
-    """Constructed divergence: calendarDate says 2026-07-20, the block ends the morning of
-    07-21. Real payloads have agreed so far; this is the case that would break the round trip.
-    """
+    """calendarDate says 2026-07-20; the block ends the morning of 07-21."""
     return {
         "dailySleepDTO": {
             "calendarDate": "2026-07-20",

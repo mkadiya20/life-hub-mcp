@@ -10,9 +10,7 @@
 --
 -- `logical_date` uses WAKE-DATE attribution (Toronto calendar date of the main sleep block's
 -- `sleepEndTimestampGMT`), NOT the 6am-Toronto nutrition cutoff. Sleep is an interval that
--- straddles midnight, so a point-in-time cutoff is the wrong tool. The GMT field is the one to
--- convert: the `*Local` epoch fields already have the offset baked in, so converting those
--- double-applies it. It is PRIMARY KEY, which
+-- straddles midnight, so a point-in-time cutoff is the wrong tool. It is PRIMARY KEY, which
 -- gives the UNIQUE constraint the write path's UPSERT (ON CONFLICT(logical_date)) relies on for
 -- idempotent re-runs / backfill.
 --
