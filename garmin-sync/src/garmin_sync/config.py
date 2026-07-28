@@ -1,8 +1,7 @@
 """Load and validate configuration from the local .env.
 
-Two credential groups: Garmin login (Stage 1) and the Cloudflare D1 REST API (Stage 2).
-Fail fast with a clear message listing every missing key rather than erroring deep in a
-network call.
+Three credential groups: Garmin login, Cloudflare D1, and Cloudflare R2. Fails fast with a
+clear message listing every missing key rather than erroring deep in a network call.
 """
 
 from __future__ import annotations
@@ -59,6 +58,7 @@ class R2Config:
 class Config:
     garmin: GarminConfig
     d1: D1Config
+    r2: R2Config
 
 
 def _require(env: dict[str, str | None], *keys: str) -> list[str]:
@@ -70,7 +70,8 @@ def load_config(*, require_d1: bool = True) -> Config:
     """Read .env and build a validated Config.
 
     `require_d1=False` lets Garmin-only flows (e.g. a dry field probe) run without the
-    Cloudflare credentials present.
+    Cloudflare D1 credentials present. R2 is always required. R2's account id reuses
+    `LIFEHUB_D1_ACCOUNT_ID` (same Cloudflare account, no reason to duplicate it in .env).
     """
     load_dotenv(ENV_PATH)
     env = {
@@ -81,6 +82,8 @@ def load_config(*, require_d1: bool = True) -> Config:
             "LIFEHUB_D1_ACCOUNT_ID",
             "LIFEHUB_D1_DATABASE_ID",
             "LIFEHUB_D1_API_TOKEN",
+            "LIFEHUB_R2_BUCKET",
+            "LIFEHUB_R2_API_TOKEN",
         )
     }
 
@@ -89,11 +92,12 @@ def load_config(*, require_d1: bool = True) -> Config:
         missing += _require(
             env, "LIFEHUB_D1_ACCOUNT_ID", "LIFEHUB_D1_DATABASE_ID", "LIFEHUB_D1_API_TOKEN"
         )
+    missing += _require(env, "LIFEHUB_D1_ACCOUNT_ID", "LIFEHUB_R2_BUCKET", "LIFEHUB_R2_API_TOKEN")
 
     if missing:
         raise SystemExit(
             "ERROR: missing required values in garmin-sync/.env: "
-            + ", ".join(missing)
+            + ", ".join(dict.fromkeys(missing))
             + "\n(copy .env.example to .env and fill them in.)"
         )
 
@@ -104,31 +108,9 @@ def load_config(*, require_d1: bool = True) -> Config:
             database_id=env["LIFEHUB_D1_DATABASE_ID"] or "",
             api_token=env["LIFEHUB_D1_API_TOKEN"] or "",
         ),
-    )
-
-
-def load_r2_config() -> R2Config:
-    """Load R2 credentials independently of `load_config()`.
-
-    Kept separate on purpose: R2 isn't wired into the sync's main run path yet (that's a later
-    milestone), so this must not add a new required-env-var failure mode to the already-working
-    `garmin-sync` CLI. Reuses `LIFEHUB_D1_ACCOUNT_ID` for the account id — same Cloudflare
-    account, no reason to duplicate it in .env.
-    """
-    load_dotenv(ENV_PATH)
-    env = {
-        k: os.getenv(k)
-        for k in ("LIFEHUB_D1_ACCOUNT_ID", "LIFEHUB_R2_BUCKET", "LIFEHUB_R2_API_TOKEN")
-    }
-    missing = _require(env, "LIFEHUB_D1_ACCOUNT_ID", "LIFEHUB_R2_BUCKET", "LIFEHUB_R2_API_TOKEN")
-    if missing:
-        raise SystemExit(
-            "ERROR: missing required values in garmin-sync/.env: "
-            + ", ".join(missing)
-            + "\n(add LIFEHUB_R2_BUCKET and LIFEHUB_R2_API_TOKEN; see .env.example.)"
-        )
-    return R2Config(
-        account_id=env["LIFEHUB_D1_ACCOUNT_ID"] or "",
-        bucket=env["LIFEHUB_R2_BUCKET"] or "",
-        api_token=env["LIFEHUB_R2_API_TOKEN"] or "",
+        r2=R2Config(
+            account_id=env["LIFEHUB_D1_ACCOUNT_ID"] or "",
+            bucket=env["LIFEHUB_R2_BUCKET"] or "",
+            api_token=env["LIFEHUB_R2_API_TOKEN"] or "",
+        ),
     )

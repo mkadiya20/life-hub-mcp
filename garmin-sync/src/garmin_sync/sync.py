@@ -5,21 +5,22 @@ missing nights write no row.
   garmin-sync --date 2026-07-25     # a specific night
   garmin-sync --backfill 3          # yesterday + 2 prior nights
   garmin-sync --dry-run             # print rows, no write
-  garmin-sync --from-archive --date 2026-07-25   # re-extract from the gzip archive, no Garmin call
+  garmin-sync --from-archive --date 2026-07-25   # re-extract from the R2 archive, no Garmin call
 """
 
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
+import sys
 from datetime import date, timedelta
 
-from .archive import RAW_DIR, archive_raw
+from .archive import archive_raw, load_archived, raw_key
 from .config import load_config
 from .d1 import D1Client
 from .extract import SleepRow, extract_sleep_row
-from .garmin import fetch_hrv, fetch_sleep, make_client
+from .garmin import GarminMFARequired, fetch_hrv, fetch_sleep, make_client
+from .r2 import R2Client
 
 
 def _dates_to_sync(target: str | None, backfill: int) -> list[str]:
@@ -27,20 +28,14 @@ def _dates_to_sync(target: str | None, backfill: int) -> list[str]:
     return [(anchor - timedelta(days=i)).isoformat() for i in range(max(backfill, 1))]
 
 
-def _load_archived(logical_date: str) -> dict | None:
-    path = RAW_DIR / f"{logical_date}.json.gz"
-    if not path.exists():
-        return None
-    with gzip.open(path, "rb") as f:
-        return json.loads(f.read().decode("utf-8"))
-
-
 def _summarize(row: SleepRow) -> str:
+    # D1 only holds a row's latest state (backfill overwrites it), so this line is the only
+    # record of whether the night was already settled at pull time.
     return (
         f"logical_date={row.logical_date} (garmin={row.garmin_calendar_date}) "
         f"total={row.total_sleep_s}s score={row.sleep_score} rhr={row.resting_hr} "
         f"hrv={row.avg_overnight_hrv} bedtime_off={row.bedtime_offset_min} "
-        f"melatonin={row.melatonin_mg}"
+        f"melatonin={row.melatonin_mg} confirmation={row.sleep_window_confirmation_type}"
     )
 
 
@@ -62,16 +57,22 @@ def run(
     target: str | None, backfill: int, dry_run: bool, from_archive: bool
 ) -> int:
     cfg = load_config(require_d1=not dry_run)
-    client = None if from_archive else make_client(cfg.garmin)
+    r2 = R2Client(cfg.r2)
+    try:
+        client = None if from_archive else make_client(cfg.garmin, cfg.r2)
+    except GarminMFARequired as exc:
+        # Print alone, no traceback — this is what a CI failure notification shows.
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     d1 = None if dry_run else D1Client(cfg.d1)
 
     written = 0
     skipped = 0
     for cdate in _dates_to_sync(target, backfill):
         if from_archive:
-            raw = _load_archived(cdate)
+            raw = load_archived(r2, cdate)
             if raw is None:
-                print(f"[{cdate}] no archive at raw/{cdate}.json.gz — skipping.")
+                print(f"[{cdate}] no archive at {raw_key(cdate)} — skipping.")
                 skipped += 1
                 continue
             row = extract_sleep_row(raw, hrv=None)
@@ -87,7 +88,7 @@ def run(
         if from_archive:
             extra = "(from archive)"
         else:
-            extra = f"(archived {archive_raw(raw, row.logical_date).name})"
+            extra = f"(archived {archive_raw(r2, raw, row.logical_date)})"
 
         _emit(row, cdate, d1, extra)
         written += 1
@@ -117,7 +118,7 @@ def main() -> None:
     parser.add_argument(
         "--from-archive",
         action="store_true",
-        help="re-extract from raw/<date>.json.gz instead of calling Garmin (backfill new "
+        help="re-extract from the R2 raw archive instead of calling Garmin (backfill new "
         "columns for already-captured nights; HRV columns stay NULL)",
     )
     args = parser.parse_args()

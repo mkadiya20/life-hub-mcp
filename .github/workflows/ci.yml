@@ -1,9 +1,24 @@
 name: CI
 
+# Path-filtered so unrelated changes (garmin-sync/, docs) don't trigger a Worker redeploy.
 on:
   push:
     branches: [master]
+    paths:
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
+      - "wrangler.jsonc"
+      - "tsconfig.json"
+      - ".github/workflows/ci.yml"
   pull_request:
+    paths:
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
+      - "wrangler.jsonc"
+      - "tsconfig.json"
+      - ".github/workflows/ci.yml"
 
 jobs:
   check:

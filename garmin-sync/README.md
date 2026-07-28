@@ -10,17 +10,27 @@ in `../src` — the two halves meet only at the D1 `sleep` table (`../migrations
 
 ```
 src/garmin_sync/
-  config.py        # load + validate .env (Garmin + Cloudflare D1 creds)
-  garmin.py        # login (token reuse) + get_sleep_data
+  config.py        # load + validate .env (Garmin + Cloudflare D1 + R2 creds)
+  garmin.py        # login (token reuse, rehydrated/persisted via R2) + get_sleep_data
   logical_date.py  # wake-date attribution (sleep's OWN rule, not the 6am nutrition cutoff)
   extract.py       # raw JSON -> SleepRow; missing night -> None
-  archive.py       # gzip raw JSON -> raw/<logical_date>.json.gz
+  archive.py       # gzip raw JSON -> R2 (garmin-sync/raw/<logical_date>.json.gz)
   d1.py            # D1 REST client: parameterized UPSERT on logical_date
+  r2.py            # R2 REST client: get/put/delete (Bearer token, no S3 SigV4/boto3)
   sync.py          # orchestration + CLI
 tests/             # pytest for the correctness-critical pure functions
 probe.py           # Stage 1 field-discovery script (kept for reference)
 samples/  raw/     # gitignored (personal health data)
 ```
+
+R2 layout (bucket `life-hub`, shared across Life Hub — not exclusive to this pipeline):
+```
+garmin-sync/
+  session/garmin_tokens.json       # Garmin login session, rehydrated/persisted each run
+  raw/<logical_date>.json.gz       # full raw nightly payload, gzipped
+```
+Convention: every object lives under its owning subsystem's top-level prefix (`garmin-sync/`
+here); nothing is ever written at bucket root.
 
 ## Setup
 
@@ -38,6 +48,12 @@ cp .env.example .env                     # fill in Garmin creds + Cloudflare D1 
 - `LIFEHUB_D1_ACCOUNT_ID`, `LIFEHUB_D1_DATABASE_ID` (the life-hub DB id), `LIFEHUB_D1_API_TOKEN`
   (scoped **D1 Edit**) — namespaced `LIFEHUB_D1_*` so they never collide with wrangler's own
   `CF_*`/`CLOUDFLARE_*` credential vars
+- `LIFEHUB_R2_BUCKET`, `LIFEHUB_R2_API_TOKEN` (scoped **Object Read & Write** on the `life-hub`
+  bucket only) — reuses `LIFEHUB_D1_ACCOUNT_ID` for the account id, same Cloudflare account
+
+All three Cloudflare tokens (D1, R2, and the Worker's own deploy token) should be **Account API
+Tokens**, not User API Tokens — a User token dies if that user's Cloudflare login/2FA/access
+ever changes, which is exactly the kind of silent breakage this pipeline is built to avoid.
 
 Apply the sleep-table migrations to the D1 database (from the repo root):
 
@@ -62,7 +78,7 @@ failure just leaves the HRV columns NULL). Write path: **pull → archive raw (g
 summary → upsert row**. A night with no main sleep block writes **no row** (never a
 zero-filled one). Re-running any night is idempotent (UPSERT on `logical_date`).
 
-`--from-archive` re-extracts from the local gzip archive instead of calling Garmin — used to
+`--from-archive` re-extracts from the R2 gzip archive instead of calling Garmin — used to
 backfill newly-added columns onto already-captured nights. It backfills everything **except**
 the HRV columns (the archive holds only the sleep payload, not the HRV payload), which stay
 NULL until a live re-sync.
@@ -83,7 +99,9 @@ ruff check src tests
 - `logical_date` is the **wake-date** (America/Toronto calendar date of the main block's end),
   intentionally different from the worker's 6am-Toronto nutrition rule. Both use the Toronto
   tz, so they still join on `logical_date`.
-- Raw archives are local (`raw/`) in Stage 2; they move to R2 in Stage 3 when the job runs
-  unattended in GitHub Actions.
+- Both the Garmin session token and the raw archive live in R2 now (`garmin-sync/session/
+  garmin_tokens.json`, `garmin-sync/raw/<logical_date>.json.gz`) — local disk is no longer
+  read or written by the sync path. The local `raw/` directory from Stage 2 still exists on
+  disk as an untouched redundant copy; it's just not what the code reads from anymore.
 - Intraday time-series (HR/HRV/stress/SpO2/movement curves) are **not** stored as columns —
   only the ~20 summary scalars. The gzipped raw archive keeps every field re-extractable.
