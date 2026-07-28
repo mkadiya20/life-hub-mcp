@@ -118,7 +118,8 @@ that user's login/2FA and would break the pipeline silently.
   issue template is at `.github/ISSUE_TEMPLATE/idea.yml`.
 - **One outcome with interdependent parts → a plan doc** in `plans/`, named
   `<issue>-<slug>.md` so it points back at the ticket it executes. Kept after shipping as a
-  reference for why the change took the shape it did.
+  reference for why the change took the shape it did. A **Status:** line under the title says
+  whether it is a proposal or a record, so a reader can tell without checking git.
 - Issues must still be **self-contained**. A plan is a record of one change; the issue is the
   durable statement of the problem. Reference code, migrations, and tests from an issue, not
   the plan doc.

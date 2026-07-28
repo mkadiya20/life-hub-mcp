@@ -1,5 +1,7 @@
 # Date correctness sweep (issue #7)
 
+**Status:** shipped 2026-07-28 in #14 (`0e8ef08`); #7 closed.
+
 ## Context
 
 A check of the 2026-07-28 scheduled Garmin sync turned into a date-handling audit of both
