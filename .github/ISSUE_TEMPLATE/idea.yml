@@ -7,9 +7,9 @@ body:
       value: |
         For tangent ideas worth keeping but not committing to.
 
-        **Not for stage-scoped decisions** — those stay in the handoff docs
-        (`garmin-sync-stage*.md`), where the surrounding context makes them make sense.
-        This tracker is for cross-cutting "someday" work that isn't attached to a stage.
+        Write these **self-contained**. Working notes and handoff docs are scratch and get
+        deleted; an issue that leans on one becomes a dangling pointer. Reference code,
+        migrations, and tests instead — those survive.
 
         Only the first field is required. Capture the idea now, fill in the rest later.
 
@@ -63,7 +63,7 @@ body:
     id: related
     attributes:
       label: Related
-      description: Handoff doc section, issue, or file this came from.
-      placeholder: e.g. garmin-sync-stage3.md § Supporting pieces
+      description: Code paths, migrations, tests, or other issues — things that persist.
+      placeholder: e.g. src/index.ts, migrations/0004_sleep_expand.sql, #12
     validations:
       required: false
