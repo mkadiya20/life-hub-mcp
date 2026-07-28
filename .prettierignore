@@ -19,3 +19,6 @@ package-lock.json
 
 # Tooling state
 .claude/
+
+# Self-contained Python package with its own toolchain (ruff/pytest); keep oxfmt out of it
+garmin-sync/

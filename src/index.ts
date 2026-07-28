@@ -7,6 +7,7 @@ import { type MockSection, mockStats, type TcfMockEntry } from "@/adapters/tcf-m
 import { GitHubHandler } from "@/auth/github-handler";
 import type { Props } from "@/auth/oauth-utils";
 import { createEntry, type Entry } from "@/entry";
+import { logicalDate } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema } from "@/schema";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
@@ -160,6 +161,39 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			async ({ start_date, end_date, section }) => {
 				const entries = await listEntries(this.db, start_date, end_date, "tcf-mock-entry");
 				return json(mockStats(entries as TcfMockEntry[], section as MockSection | undefined));
+			},
+		);
+
+		this.server.registerTool(
+			"log_melatonin",
+			{
+				description:
+					"Record a melatonin dose (mg) for a night's sleep. The `sleep` table is written by " +
+					"the external Garmin sync; this tool owns ONLY the manual `melatonin_mg` column and " +
+					"upserts it onto that night's row (creating a partial row if the sync hasn't run " +
+					"yet), never touching Garmin-sourced columns. `date` is the logical date the dose " +
+					"applies to — backdating is expected (doses are often logged the next day); omit it " +
+					"only to mean today. Absence of a call = NULL (unconfirmed), never a default dose.",
+				inputSchema: {
+					dose_mg: z.number().positive().describe("Melatonin dose in milligrams"),
+					date: dateSchema
+						.optional()
+						.describe("Logical date (YYYY-MM-DD) the dose applies to; defaults to today"),
+				},
+			},
+			async ({ dose_mg, date }) => {
+				const day = date ?? logicalDate();
+				// Column-scoped: writes only melatonin_mg. garmin_calendar_date is a placeholder on a
+				// partial row (both NOT NULL); the nightly sync overwrites it and leaves melatonin_mg.
+				await this.db
+					.prepare(
+						"INSERT INTO sleep (logical_date, melatonin_mg, garmin_calendar_date, logged_at, source) " +
+							"VALUES (?, ?, ?, ?, 'claude') " +
+							"ON CONFLICT(logical_date) DO UPDATE SET melatonin_mg = excluded.melatonin_mg",
+					)
+					.bind(day, dose_mg, day, new Date().toISOString())
+					.run();
+				return json({ logical_date: day, melatonin_mg: dose_mg });
 			},
 		);
 	}

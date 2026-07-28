@@ -1,0 +1,128 @@
+"""Sleep sync: pull (sleep + HRV) -> archive -> extract -> upsert. Archive before extract;
+missing nights write no row.
+
+  garmin-sync                       # sync yesterday
+  garmin-sync --date 2026-07-25     # a specific night
+  garmin-sync --backfill 3          # yesterday + 2 prior nights
+  garmin-sync --dry-run             # print rows, no write
+  garmin-sync --from-archive --date 2026-07-25   # re-extract from the gzip archive, no Garmin call
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+from datetime import date, timedelta
+
+from .archive import RAW_DIR, archive_raw
+from .config import load_config
+from .d1 import D1Client
+from .extract import SleepRow, extract_sleep_row
+from .garmin import fetch_hrv, fetch_sleep, make_client
+
+
+def _dates_to_sync(target: str | None, backfill: int) -> list[str]:
+    anchor = date.fromisoformat(target) if target else date.today() - timedelta(days=1)
+    return [(anchor - timedelta(days=i)).isoformat() for i in range(max(backfill, 1))]
+
+
+def _load_archived(logical_date: str) -> dict | None:
+    path = RAW_DIR / f"{logical_date}.json.gz"
+    if not path.exists():
+        return None
+    with gzip.open(path, "rb") as f:
+        return json.loads(f.read().decode("utf-8"))
+
+
+def _summarize(row: SleepRow) -> str:
+    return (
+        f"logical_date={row.logical_date} (garmin={row.garmin_calendar_date}) "
+        f"total={row.total_sleep_s}s score={row.sleep_score} rhr={row.resting_hr} "
+        f"hrv={row.avg_overnight_hrv} bedtime_off={row.bedtime_offset_min} "
+        f"melatonin={row.melatonin_mg}"
+    )
+
+
+def _emit(row: SleepRow, cdate: str, d1: D1Client | None, extra: str) -> None:
+    if row.garmin_calendar_date != row.logical_date:
+        print(
+            f"[{cdate}] note: derived logical_date {row.logical_date} != "
+            f"garmin calendarDate {row.garmin_calendar_date} (wake-date attribution)."
+        )
+    if d1 is None:
+        print(f"[{cdate}] DRY-RUN {extra}")
+        print(json.dumps(row.as_dict(), indent=2, default=str))
+    else:
+        d1.upsert_sleep(row)
+        print(f"[{cdate}] upserted -> {_summarize(row)} {extra}")
+
+
+def run(
+    target: str | None, backfill: int, dry_run: bool, from_archive: bool
+) -> int:
+    cfg = load_config(require_d1=not dry_run)
+    client = None if from_archive else make_client(cfg.garmin)
+    d1 = None if dry_run else D1Client(cfg.d1)
+
+    written = 0
+    skipped = 0
+    for cdate in _dates_to_sync(target, backfill):
+        if from_archive:
+            raw = _load_archived(cdate)
+            if raw is None:
+                print(f"[{cdate}] no archive at raw/{cdate}.json.gz — skipping.")
+                skipped += 1
+                continue
+            row = extract_sleep_row(raw, hrv=None)
+        else:
+            raw = fetch_sleep(client, cdate)
+            row = extract_sleep_row(raw, hrv=fetch_hrv(client, cdate))
+
+        if row is None:
+            print(f"[{cdate}] no main sleep block — skipping (no row written).")
+            skipped += 1
+            continue
+
+        if from_archive:
+            extra = "(from archive)"
+        else:
+            extra = f"(archived {archive_raw(raw, row.logical_date).name})"
+
+        _emit(row, cdate, d1, extra)
+        written += 1
+
+    verb = "would write" if dry_run else "wrote"
+    print(f"\nDone: {verb} {written} row(s), skipped {skipped} night(s).")
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="garmin-sync", description=__doc__)
+    parser.add_argument(
+        "--date", help="date to sync (YYYY-MM-DD); default: yesterday"
+    )
+    parser.add_argument(
+        "--backfill",
+        type=int,
+        default=1,
+        metavar="N",
+        help="also re-sync the N-1 nights before the target (upsert-safe); default 1",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="extract and print rows without writing to D1",
+    )
+    parser.add_argument(
+        "--from-archive",
+        action="store_true",
+        help="re-extract from raw/<date>.json.gz instead of calling Garmin (backfill new "
+        "columns for already-captured nights; HRV columns stay NULL)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(run(args.date, args.backfill, args.dry_run, args.from_archive))
+
+
+if __name__ == "__main__":
+    main()
