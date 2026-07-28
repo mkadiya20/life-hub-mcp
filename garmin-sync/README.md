@@ -35,11 +35,11 @@ here); nothing is ever written at bucket root.
 
 ```sh
 cd garmin-sync
-python3 -m venv .venv --copies          # already created if you ran Stage 1
+python3 -m venv .venv --copies
 source .venv/bin/activate
 pip install --upgrade -e '.[dev]'        # installs the package + pytest/ruff
 
-cp .env.example .env                     # fill in Garmin creds + Cloudflare D1 creds
+cp .env.example .env                     # fill in Garmin + Cloudflare D1/R2 creds
 ```
 
 `.env` needs (see `.env.example`):
@@ -68,7 +68,7 @@ garmin-sync                        # sync yesterday -> upsert to D1
 garmin-sync --date 2026-07-25      # sync a specific night (Garmin calendarDate)
 garmin-sync --backfill 3           # sync yesterday + the 2 prior nights (upsert-safe)
 garmin-sync --from-archive --date 2026-07-25
-                                   # re-extract from raw/<date>.json.gz (no Garmin call) to
+                                   # re-extract from the R2 archive (no Garmin call) to
                                    # backfill new columns for already-captured nights
 ```
 

@@ -1,124 +1,141 @@
-# Life Hub MCP
+# Life Hub
 
-A personal remote [MCP](https://modelcontextprotocol.io) server (Cloudflare Worker) that lets
-Claude log and read structured life-tracking data — starting with nutrition — into an Obsidian
-vault.
+A personal life-tracking system. Two halves that meet only at a
+[Cloudflare D1](https://developers.cloudflare.com/d1/) database:
 
-You type a freeform meal in Claude ("3 eggs, oatmeal, a chicken breast, rice"); the model parses
-it and estimates macros, then calls a tool; the Worker writes one immutable event file to
-[Cloudflare R2](https://developers.cloudflare.com/r2/); Obsidian (via the
-[Remotely Save](https://github.com/remotely-save/remotely-save) plugin) pulls those files into a
-vault folder, where a [Dataview](https://blacksmithgu.github.io/obsidian-dataview/) dashboard
-summarizes them.
-
-Nutrition is the first tracker; the design generalizes to future entry types (journal, workout,
-etc.) via a shared envelope + a typed body.
-
-## How it works
+- **`src/`** — a remote [MCP](https://modelcontextprotocol.io) server (Cloudflare Worker) for
+  manual logging. You type a freeform meal in Claude ("3 eggs, oatmeal, a chicken breast,
+  rice"); the model estimates macros and calls a tool; the Worker writes rows to D1.
+- **`garmin-sync/`** — a Python package that pulls Garmin sleep data nightly and upserts it into
+  the same database, unattended via GitHub Actions. See [its README](garmin-sync/README.md).
 
 ```
-Claude app ──parse+estimate──▶ MCP tool ──▶ Worker ──write──▶ R2 (one file per meal)
-                                                                  │
-                                              Remotely Save ◀──sync┘
-                                                    │
-                                                    ▼
-                                          Obsidian vault + Dataview dashboard
+Claude app ──parse+estimate──▶ MCP tool ──▶ Worker ──┐
+                                                     ├──▶ D1 (life-hub)
+Garmin API ──▶ garmin-sync (GitHub Actions, daily) ──┘
+                     │
+                     └──▶ R2: session token + raw payload archive
 ```
 
-### Storage model
+## Storage
 
-- **One immutable event file per submission.** Never a read-modify-write of a shared daily note.
-- Daily/weekly totals are **derived** at read time (and in the dashboard), never stored.
-- R2 key mirrors the vault subpath, keyed by logical date so "last 7 days" is a cheap prefix-list:
-  ```
-  Trackers/Nutrition/entries/2026-06-23/2026-06-23-190712.md
-  ```
-- Filename stem `{logical_date}-{HHMMSS}` is the idempotency key. A ULID lives inside the file as a
-  stable internal `id`.
+**D1 is the source of truth.** A header table per entry type plus child tables where needed,
+dispatched through the adapter registry in [`src/registry.ts`](src/registry.ts) — adding a type
+is one adapter file and one registry row.
 
-### Entry format
+| Domain | Tables |
+|---|---|
+| Nutrition | `meals`, `meal_items` |
+| Bodyweight | `weight` |
+| Vitals | `vitals` |
+| TCF mocks (French exam prep) | `mocks`, `mock_tasks`, `mock_misses`, `mock_task_weaknesses` |
+| Sleep (Garmin) | `sleep` |
 
-Each entry is markdown: a YAML frontmatter envelope (common to all types) + a typed body + a
-human-readable line.
+Every entry carries a ULID `id` and a `logical_date`. Daily and weekly totals are **derived at
+read time**, never stored as mutable aggregates. Schema lives in [`migrations/`](migrations/),
+applied with `wrangler d1 migrations apply life-hub --remote`.
 
-```yaml
----
-id: 01J8XQ2K7E9...
-type: nutrition-entry
-date: 2026-06-23           # logical date (6am-Toronto rule)
-logged_at: 2026-06-23T23:07:12Z
-source: claude
-meal: dinner
-calories: 820             # derived from items
-protein_g: 63
-confidence: medium
-input_text: "3 eggs, oatmeal, a chicken breast, rice"  # raw user text, kept for audit
-items:
-  - { name: eggs, qty: 3, calories: 210, protein_g: 18 }
-  # ...
----
+[Cloudflare R2](https://developers.cloudflare.com/r2/) holds blobs rather than rows — currently
+the Garmin session token and gzipped raw payload archives. One top-level prefix per owning
+subsystem; nothing at bucket root.
 
-Dinner — 3 eggs, oatmeal, a chicken breast, rice
-```
+## Two logical-date rules
 
-### Logical-date rule
+They are deliberately different and must not be interchanged. Both convert through the IANA
+`America/Toronto` zone (DST-aware), never a fixed offset.
 
-Timezone `America/Toronto`; a "day" runs 6:00am → 6:00am, so a meal logged at 12:30am belongs to
-the previous calendar date. Conversion goes through the IANA timezone (DST-aware), never a fixed
-offset. An explicit date passed by the user is used verbatim.
+- **Manual entries — 6am to 6am.** A meal logged at 12:30am belongs to the *previous* calendar
+  date. Applies only to an implicit "now"; an explicit date from the user is used verbatim.
+- **Sleep — wake-date.** The Toronto calendar date the main sleep block ended, derived from
+  Garmin's GMT timestamp.
+
+Because both use Toronto dates, the two still join on `logical_date`.
 
 ## Tools
 
-| Tool | Kind | Purpose |
-|------|------|---------|
-| `log_meal` | write | Log a meal as one nutrition entry; totals derived from per-unit macros × qty. |
-| `log_weight` | write | Log a bodyweight measurement (weight_lbs, optional waist/body-fat/notes). |
-| `edit_meal` | write | Correct a nutrition entry by its `key`; recomputes totals. `date` moves the entry. |
-| `edit_weight` | write | Correct a bodyweight entry by its `key`. `date` moves the entry. |
-| `get_entries` | read | Fetch entries in a date range as compact JSON. Omit `type` for all types; pass it to narrow. |
-| `delete_entry` | read | Delete an entry by its `key` + `type` (delete carries no fields, so it stays generic). |
-| `get_daily_totals` | read | Per-day nutrition macro rollups for trend questions. |
+Writes are typed per entry type, so each tool's schema shows exactly that type's fields. Reads
+are generic over the shared envelope.
 
-Writes are typed (one `log_X`/`edit_X` per entry type, so each tool's schema shows exactly that
-type's fields); reads are generic over the shared envelope. New entry types are added as an
-adapter in `src/registry.ts` — see the [`Adapter`](src/registry.ts) interface (type, folder,
-tags, zod input shapes, `toBody`/`applyEdit`/`bodyLine`).
+| Tool | Kind | Purpose |
+|---|---|---|
+| `log_meal` / `edit_meal` | write | Nutrition entry; totals derived from per-unit macros × qty. Raw input text is kept for audit. |
+| `log_weight` / `edit_weight` | write | Bodyweight, optional waist / body-fat / notes. |
+| `log_vitals` / `edit_vitals` | write | Blood pressure, heart rate, and related readings. |
+| `log_mock` / `edit_mock` | write | TCF mock exam results, per-task breakdown. |
+| `log_melatonin` | write | Melatonin dose for a night. Writes **only** `sleep.melatonin_mg`. |
+| `get_entries` | read | Entries in a date range as compact JSON; optional type filter. |
+| `get_daily_totals` | read | Per-day nutrition rollups. |
+| `get_mock_stats` | read | Aggregate TCF mock performance. |
+| `delete_entry` | read | Delete by ULID + type. |
+
+Access is fail-closed: an authenticated GitHub user not in `ALLOWED_USERNAMES`
+([`src/index.ts`](src/index.ts)) gets no tools at all.
+
+### The `sleep` table has two writers
+
+The Python sync owns every Garmin-sourced column; `log_melatonin` owns `melatonin_mg`. Both
+writes are **column-scoped**, so neither clobbers the other — a hand-entered dose survives every
+re-sync. A naive whole-row upsert from either side would silently destroy the other's data.
 
 ## Stack
 
-- Cloudflare Workers + TypeScript
-- Cloudflare R2 (`env.BUCKET`) for storage
+- Cloudflare Workers + TypeScript; Durable Object for MCP session state
+- Cloudflare D1 for structured data, R2 for blobs
 - MCP over streamable HTTP, built on the [`agents`](https://www.npmjs.com/package/agents) SDK
-- GitHub OAuth via [`@cloudflare/workers-oauth-provider`](https://www.npmjs.com/package/@cloudflare/workers-oauth-provider),
-  gated to an allowlist of GitHub logins
-- Obsidian + Dataview for the dashboard (frontmatter properties, not inline fields)
+- GitHub OAuth via
+  [`@cloudflare/workers-oauth-provider`](https://www.npmjs.com/package/@cloudflare/workers-oauth-provider),
+  gated to an allowlist
+- Python 3.10 + [`garminconnect`](https://github.com/cyberjunky/python-garminconnect) for the
+  sync. Garmin's auth needs `curl_cffi` browser impersonation, which is why that half cannot run
+  in a Worker.
+
+Entries carry nested `tags` (e.g. `health/nutrition`) intended for Obsidian grouping. No vault
+sync is currently wired up — the data model keeps the field, but nothing consumes it today.
 
 ## Development
 
 ```bash
-npm install          # installs deps and the lefthook pre-commit hook
-npm run dev          # wrangler dev (local R2 via Miniflare)
+npm install          # deps + lefthook pre-commit hook
+npm run dev          # wrangler dev
 npm run check        # lint + format check + type-check
-npm run lint:fix     # apply lint fixes
-npm run format       # apply formatting
 ```
 
-Tools can be exercised locally against the `/mcp` endpoint with the
+Tools can be exercised against the `/mcp` endpoint with the
 [MCP Inspector](https://github.com/modelcontextprotocol/inspector) or any MCP client.
 
 ## Deployment
 
-Bindings (R2 bucket `life-hub`, KV namespace `OAUTH_KV`) are declared in `wrangler.jsonc`.
+Bindings (D1 `life-hub`, KV `OAUTH_KV`, Durable Object `MCP_OBJECT`) are declared in
+`wrangler.jsonc`.
 
-Secrets (set via `npx wrangler secret put <NAME>`):
+Worker secrets, via `npx wrangler secret put <NAME>`:
 
 - `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` — from a GitHub OAuth App whose callback is
   `https://<worker-url>/callback`
 - `COOKIE_ENCRYPTION_KEY` — e.g. `openssl rand -hex 32`
 
-```bash
-npx wrangler deploy
-```
+Pushes to `master` that touch Worker paths deploy automatically via `ci.yml`. Then add
+`https://<worker-url>/mcp` as a custom connector in Claude and authenticate through GitHub.
 
-Then add `https://<worker-url>/mcp` as a custom connector in Claude and authenticate via GitHub.
-Only GitHub logins in `ALLOWED_USERNAMES` (in `src/index.ts`) can use the tools.
+All Cloudflare API tokens used here — D1, R2, and the deploy token — should be **Account** API
+tokens, not User tokens: a User token dies with that user's login or 2FA changes, which would
+break the unattended sync silently.
+
+## Automation
+
+Three path-filtered GitHub Actions workflows, so a change to one half never triggers the other:
+
+| Workflow | Trigger | Does |
+|---|---|---|
+| `ci.yml` | push/PR on `src/**`, `package.json`, `wrangler.jsonc`, … | lint, type-check, deploy |
+| `garmin-sync-ci.yml` | push/PR on `garmin-sync/**` | pytest + ruff |
+| `garmin-sync.yml` | daily cron + manual dispatch | runs the sleep sync |
+
+The sync workflow deliberately has **no push trigger** — every run touches Garmin's
+bot-defended auth, so a code push shouldn't cause one.
+
+## Tracking work
+
+Future work lives in GitHub issues labelled `idea`, each gated on a trigger condition rather
+than a priority. Design docs for in-flight work live in `plans/` and are committed, so deleting
+one on completion stays recoverable through git history.
