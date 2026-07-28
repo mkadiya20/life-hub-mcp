@@ -1,9 +1,9 @@
 """Sleep sync: pull (sleep + HRV) -> archive -> extract -> upsert. Archive before extract;
 missing nights write no row.
 
-  garmin-sync                       # sync yesterday
+  garmin-sync                       # sync last night
   garmin-sync --date 2026-07-25     # a specific night
-  garmin-sync --backfill 3          # yesterday + 2 prior nights
+  garmin-sync --backfill 3          # last night + 2 prior nights
   garmin-sync --dry-run             # print rows, no write
   garmin-sync --from-archive --date 2026-07-25   # re-extract from the R2 archive, no Garmin call
 """
@@ -13,18 +13,29 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from .archive import archive_raw, load_archived, raw_key
 from .config import load_config
 from .d1 import D1Client
 from .extract import SleepRow, extract_sleep_row
 from .garmin import GarminMFARequired, fetch_hrv, fetch_sleep, make_client
+from .logical_date import TORONTO
 from .r2 import R2Client
 
 
-def _dates_to_sync(target: str | None, backfill: int) -> list[str]:
-    anchor = date.fromisoformat(target) if target else date.today() - timedelta(days=1)
+def _dates_to_sync(
+    target: str | None, backfill: int, now: datetime | None = None
+) -> list[str]:
+    """Nights to pull, newest first. Anchors on TODAY so a morning run picks up the night that
+    just ended; the trailing window re-pulls older nights in case Garmin re-scored them.
+
+    The anchor is Toronto's date, not the runner's. GitHub runners are UTC and scheduled crons
+    are best-effort, so a sufficiently delayed run would otherwise shift the whole window a day.
+    """
+    anchor = (
+        date.fromisoformat(target) if target else (now or datetime.now(TORONTO)).date()
+    )
     return [(anchor - timedelta(days=i)).isoformat() for i in range(max(backfill, 1))]
 
 
@@ -101,7 +112,10 @@ def run(
 def main() -> None:
     parser = argparse.ArgumentParser(prog="garmin-sync", description=__doc__)
     parser.add_argument(
-        "--date", help="date to sync (YYYY-MM-DD); default: yesterday"
+        "--date",
+        help="night to sync (YYYY-MM-DD); default: last night. Live mode takes a Garmin "
+        "calendarDate; --from-archive takes a logical (wake) date, which is how archives "
+        "are keyed",
     )
     parser.add_argument(
         "--backfill",
