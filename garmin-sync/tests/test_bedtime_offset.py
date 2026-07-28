@@ -46,3 +46,35 @@ def test_no_midnight_wrap_between_1150_and_1210():
 def test_absent_inputs_return_none():
     assert bedtime_offset_min(None, "2026-07-25") is None
     assert bedtime_offset_min(123, None) is None
+
+
+# DST: the offset is a clock position, so a transition must not move it. 2026 springs forward
+# 03-08 and falls back 11-01, both at 2am — inside the range real onsets occupy.
+
+
+def test_spring_forward_onset_keeps_its_clock_position():
+    # 03:30 EDT, after the 2am skip: 9h30m on the clock, 8h30m of real time. Clock wins.
+    onset = _ms(datetime(2026, 3, 8, 3, 30, tzinfo=TOR))
+    assert round(bedtime_offset_min(onset, "2026-03-08")) == 570
+
+
+def test_spring_forward_onset_before_the_skip_is_unaffected():
+    onset = _ms(datetime(2026, 3, 8, 0, 30, tzinfo=TOR))
+    assert round(bedtime_offset_min(onset, "2026-03-08")) == 390
+
+
+def test_fall_back_repeated_hour_is_ambiguous_by_design():
+    # 01:30 happens twice on 2026-11-01 — EDT (fold=0), then EST (fold=1). Distinct instants,
+    # same clock reading, same offset.
+    edt = _ms(datetime(2026, 11, 1, 1, 30, tzinfo=TOR, fold=0))
+    est = _ms(datetime(2026, 11, 1, 1, 30, tzinfo=TOR, fold=1))
+    assert est - edt == 3_600_000
+    assert round(bedtime_offset_min(edt, "2026-11-01")) == 450
+    assert round(bedtime_offset_min(est, "2026-11-01")) == 450
+
+
+def test_a_fixed_routine_reads_the_same_across_a_transition():
+    # 11:50pm the night before spring-forward and the night after: same routine, same number.
+    before = bedtime_offset_min(_ms(datetime(2026, 3, 6, 23, 50, tzinfo=TOR)), "2026-03-07")
+    after = bedtime_offset_min(_ms(datetime(2026, 3, 8, 23, 50, tzinfo=TOR)), "2026-03-09")
+    assert round(before) == round(after) == 350

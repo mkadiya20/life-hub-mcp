@@ -1,9 +1,9 @@
 """Sleep sync: pull (sleep + HRV) -> archive -> extract -> upsert. Archive before extract;
 missing nights write no row.
 
-  garmin-sync                       # sync yesterday
+  garmin-sync                       # sync last night
   garmin-sync --date 2026-07-25     # a specific night
-  garmin-sync --backfill 3          # yesterday + 2 prior nights
+  garmin-sync --backfill 3          # last night + 2 prior nights
   garmin-sync --dry-run             # print rows, no write
   garmin-sync --from-archive --date 2026-07-25   # re-extract from the R2 archive, no Garmin call
 """
@@ -13,18 +13,27 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from .archive import archive_raw, load_archived, raw_key
 from .config import load_config
 from .d1 import D1Client
 from .extract import SleepRow, extract_sleep_row
 from .garmin import GarminMFARequired, fetch_hrv, fetch_sleep, make_client
+from .logical_date import TORONTO
 from .r2 import R2Client
 
 
-def _dates_to_sync(target: str | None, backfill: int) -> list[str]:
-    anchor = date.fromisoformat(target) if target else date.today() - timedelta(days=1)
+def _dates_to_sync(
+    target: str | None, backfill: int, now: datetime | None = None
+) -> list[str]:
+    """Nights to pull, newest first. Anchors on today so a morning run gets the night that just
+    ended, and on Toronto's date rather than the runner's — runners are UTC, and a cron that
+    fires late enough would otherwise shift the whole window a day.
+    """
+    anchor = (
+        date.fromisoformat(target) if target else (now or datetime.now(TORONTO)).date()
+    )
     return [(anchor - timedelta(days=i)).isoformat() for i in range(max(backfill, 1))]
 
 
@@ -70,6 +79,8 @@ def run(
     skipped = 0
     for cdate in _dates_to_sync(target, backfill):
         if from_archive:
+            # Archives are keyed by logical_date, so cdate is read as one here; live mode below
+            # sends it to Garmin as a calendarDate instead.
             raw = load_archived(r2, cdate)
             if raw is None:
                 print(f"[{cdate}] no archive at {raw_key(cdate)} — skipping.")
@@ -101,7 +112,10 @@ def run(
 def main() -> None:
     parser = argparse.ArgumentParser(prog="garmin-sync", description=__doc__)
     parser.add_argument(
-        "--date", help="date to sync (YYYY-MM-DD); default: yesterday"
+        "--date",
+        help="night to sync (YYYY-MM-DD); default: last night. Live mode takes a Garmin "
+        "calendarDate; --from-archive takes a logical (wake) date, which is how archives "
+        "are keyed",
     )
     parser.add_argument(
         "--backfill",
@@ -119,7 +133,8 @@ def main() -> None:
         "--from-archive",
         action="store_true",
         help="re-extract from the R2 raw archive instead of calling Garmin (backfill new "
-        "columns for already-captured nights; HRV columns stay NULL)",
+        "columns for already-captured nights; HRV columns stay NULL). Archives are keyed by "
+        "logical (wake) date, so --date is read as one",
     )
     args = parser.parse_args()
     raise SystemExit(run(args.date, args.backfill, args.dry_run, args.from_archive))

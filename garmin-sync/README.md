@@ -64,12 +64,14 @@ wrangler d1 migrations apply life-hub --remote   # 0003 creates + 0004 expands t
 
 ```sh
 garmin-sync --dry-run              # extract + print rows, write NOTHING to D1
-garmin-sync                        # sync yesterday -> upsert to D1
+garmin-sync                        # sync last night -> upsert to D1
 garmin-sync --date 2026-07-25      # sync a specific night (Garmin calendarDate)
-garmin-sync --backfill 3           # sync yesterday + the 2 prior nights (upsert-safe)
+garmin-sync --backfill 3           # sync last night + the 2 prior nights (upsert-safe)
 garmin-sync --from-archive --date 2026-07-25
                                    # re-extract from the R2 archive (no Garmin call) to
-                                   # backfill new columns for already-captured nights
+                                   # backfill new columns for already-captured nights.
+                                   # --date here is a logical (wake) date — archives are
+                                   # keyed by logical_date, not Garmin's calendarDate
 ```
 
 Two Garmin calls per night: `get_sleep_data` (required) + `get_hrv_data` (optional — its

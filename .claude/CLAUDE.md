@@ -98,7 +98,7 @@ absent fields are `NULL`, never `0`.
 
 Three path-filtered workflows, so a change to one half never triggers the other:
 
-- `ci.yml` — TS lint/typecheck + deploy to Workers. Paths: `src/**`, `package.json`, etc.
+- `ci.yml` — TS lint/typecheck/vitest + deploy to Workers. Paths: `src/**`, `package.json`, etc.
 - `garmin-sync-ci.yml` — pytest + ruff. Paths: `garmin-sync/**`.
 - `garmin-sync.yml` — the actual sync. `schedule` (`0 14 * * *` = 10:00 Toronto EDT) +
   `workflow_dispatch`. **Deliberately no push trigger** — every run touches Garmin's
@@ -116,15 +116,29 @@ that user's login/2FA and would break the pipeline silently.
 
 - **Independently shippable ideas → GitHub issues** (`idea` label, `next` when promoted). The
   issue template is at `.github/ISSUE_TEMPLATE/idea.yml`.
-- **One outcome with interdependent parts → a plan doc**, deleted once shipped, with its durable
-  decisions folded into code comments, this file, or issues.
-- Issues must be **self-contained**: working notes get deleted, so an issue referencing one
-  becomes a dangling pointer. Reference code, migrations, and tests instead.
+- **One outcome with interdependent parts → a plan doc** in `plans/`, named
+  `<issue>-<slug>.md` so it points back at the ticket it executes. Kept after shipping as a
+  reference for why the change took the shape it did.
+- Issues must still be **self-contained**. A plan is a record of one change; the issue is the
+  durable statement of the problem. Reference code, migrations, and tests from an issue, not
+  the plan doc.
 
 ## Conventions
 
-- Comments state current facts, not project history. No "Stage N", no narration of what a thing
-  used to be. If a comment would go stale, it probably shouldn't exist.
+- Comments state current facts, not project history. If a comment would go stale, it probably
+  shouldn't exist. **Delete on sight**, no exceptions asked for:
+  - **Dated phrasing** — "so far", "used to", "previously", "no longer", "Stage N". A reader six
+    months out has no way to check whether it's still true.
+  - **The bug it now prevents.** The fix is the diff; the guard is the test name. A comment
+    describing the old wrong behaviour outlives the behaviour.
+  - **Rules already stated elsewhere.** Say it in one place. A second copy is a second thing to
+    keep in sync, and the copies diverge silently.
+  - **Justification against unbuilt work.** Pointing at an open issue dates the comment to that
+    issue's lifetime and reads as speculation once it ships or closes.
+
+  What survives: what the code does *now* and what a reader would get wrong without being told.
+  A docstring on a function whose neighbours have one-liners should be a one-liner too.
+  `scripts/check-comment-staleness.sh` catches the first bullet mechanically; the rest is a read.
 - Discuss approach before large changes; the user reviews architecture first.
 - Keep each layer independently testable.
 - No secrets in code — Worker bindings/secrets, `.env` locally (gitignored), GitHub Secrets in CI.

@@ -10,6 +10,10 @@ pre-commit:
 
     - name: format
       glob: "*.{ts,tsx,js,jsx,json,jsonc}"
+      # oxfmt skips dot-directories, so staging only .claude/settings.json would leave it with
+      # zero targets and exit non-zero.
+      exclude:
+        - ".claude/*"
       run: npx oxfmt --check {staged_files}
 
     - name: type-check

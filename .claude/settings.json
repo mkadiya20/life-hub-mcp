@@ -1,0 +1,16 @@
+{
+	"hooks": {
+		"Stop": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "./scripts/check-comment-staleness.sh",
+						"timeout": 15,
+						"statusMessage": "Checking comments for dated phrasing"
+					}
+				]
+			}
+		]
+	}
+}

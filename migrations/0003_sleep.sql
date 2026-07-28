@@ -9,7 +9,7 @@
 -- as the rest of the schema — but derives it differently (see below).
 --
 -- `logical_date` uses WAKE-DATE attribution (Toronto calendar date of the main sleep block's
--- `sleepEndTimestampLocal`), NOT the 6am-Toronto nutrition cutoff. Sleep is an interval that
+-- `sleepEndTimestampGMT`), NOT the 6am-Toronto nutrition cutoff. Sleep is an interval that
 -- straddles midnight, so a point-in-time cutoff is the wrong tool. It is PRIMARY KEY, which
 -- gives the UNIQUE constraint the write path's UPSERT (ON CONFLICT(logical_date)) relies on for
 -- idempotent re-runs / backfill.

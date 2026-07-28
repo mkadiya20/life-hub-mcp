@@ -175,9 +175,11 @@ dist
 !.dev.vars.example
 !.env.example
 
-# Claude Code — CLAUDE.md is shared project context; settings.local.json is machine-local.
+# Claude Code — CLAUDE.md and settings.json are shared project context; settings.local.json is
+# machine-local.
 .claude/*
 !.claude/CLAUDE.md
+!.claude/settings.json
 
 # Local D1 dumps
 backups/
