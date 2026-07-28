@@ -22,7 +22,7 @@ Decisions settled before implementation:
   retuning the hour (issue #10). Manual `workflow_dispatch` covers a too-early run — and only
   actually works once item 2 lands.
 - **Add vitest** for the TypeScript half, which had no test runner at all.
-- **`bedtime_offset_min` becomes wall-clock**, not elapsed time.
+- **`bedtime_offset_min` should be wall-clock**, not elapsed time. It already was — see item 5.
 
 ## Work
 
@@ -87,18 +87,27 @@ Garmin `calendarDate`.
 Rejected the alternative of archiving under `cdate`: it would key R2 objects by Garmin's date
 while D1 keys by ours, which is the same class of bug one level down.
 
-### 5. `bedtime_offset_min` → wall-clock
+### 5. `bedtime_offset_min` — not a bug; made explicit and tested
 
-The function subtracted two aware datetimes, which yields true elapsed time. On the two
-DST-transition nights a fixed bedtime routine read an hour off its clock position — a phantom
-deviation that would surface as spurious inconsistency in the rolling-SD metric of issue #8.
+**The audit was wrong about this one.** It claimed the function returned true elapsed time
+because it subtracted two aware datetimes, and that a fixed routine would therefore read an
+hour off on the two DST-transition nights. Verified against both 2026 transitions: old and new
+implementations agree to the microsecond on every fixture.
 
-Convert onset to Toronto, drop `tzinfo`, and subtract a naive 18:00 anchor on
-`logical_date - 1`, so the arithmetic never sees an offset. Nothing is lost: `sleep_start_gmt`
-retains the true instant, so absolute-time circadian phase stays derivable if it's ever wanted.
+CPython ignores the common tzinfo when subtracting two aware datetimes that share the *same*
+tzinfo object, returning the naive difference. Both operands carried the same `TORONTO`
+`ZoneInfo` instance, so no offset ever entered the arithmetic — it was already wall-clock.
 
-Fall-back night makes 01:30 EDT and 01:30 EST both read 450 — ambiguous by construction, once a
-year, and the right answer for a "what time did you go to bed" metric.
+Kept the change anyway, reframed: make both sides naive before subtracting so the intent is on
+the page rather than resting on a rule that is easy to misread. The correctness of the column
+had been depending on an unstated invariant — normalizing either operand through UTC first
+would have silently switched it to elapsed time without touching this line.
+
+The tests are the real deliverable here: DST behaviour had no coverage at all. A fixed 11:50pm
+routine now demonstrably reads 350 on both sides of a transition, which is what lets the
+rolling-SD metric in issue #8 measure behaviour rather than the calendar. Fall-back night maps
+01:30 EDT and 01:30 EST to the same 450 — ambiguous by construction, once a year, and the right
+answer for a "what time did you go to bed" metric.
 
 ### 6. Midnight-crossing attribution test
 
