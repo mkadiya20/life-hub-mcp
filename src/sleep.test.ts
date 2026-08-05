@@ -1,0 +1,185 @@
+import { describe, expect, it } from "vitest";
+import type { Row } from "@/rows";
+import { clearMelatonin, sleepNightFromRow } from "@/sleep";
+
+/** A settled night as the sync writes it: every column populated. */
+const fullRow: Row = {
+	logical_date: "2026-08-04",
+	garmin_calendar_date: "2026-08-04",
+	sleep_start_gmt: "2026-08-04T03:56:00Z",
+	sleep_end_gmt: "2026-08-04T10:00:00Z",
+	sleep_start_local: "2026-08-03T23:56:00",
+	sleep_end_local: "2026-08-04T06:00:00",
+	total_sleep_s: 21840,
+	deep_s: 4020,
+	light_s: 13080,
+	rem_s: 4740,
+	awake_s: 1080,
+	sleep_score: 74,
+	score_feedback: "POSITIVE_OPTIMAL_STRUCTURE",
+	resting_hr: 51,
+	avg_hr: 54.5,
+	avg_overnight_hrv: 70,
+	avg_respiration: 14.2,
+	avg_sleep_stress: 18.4,
+	avg_spo2: 95.5,
+	lowest_spo2: 89,
+	restless_moments: 22,
+	awake_count: 3,
+	body_battery_change: 41,
+	melatonin_mg: 1.5,
+	logged_at: "2026-08-04T16:17:28Z",
+	source: "garmin",
+	sleep_window_confirmed: 1,
+	sleep_window_confirmation_type: "enhanced_confirmed_final",
+	unmeasurable_sleep_s: 0,
+	sleep_need_baseline: 456,
+	sleep_need_actual: 471,
+	sleep_need_feedback: "NEED_MORE_RECOVERY",
+	deep_pct: 18.4,
+	rem_pct: 21.7,
+	light_pct: 59.9,
+	bedtime_offset_min: 536.5333333333333,
+	hrv_baseline: 66,
+	hrv_weekly_avg: 68.5,
+	hrv_status: "BALANCED",
+};
+
+describe("sleepNightFromRow", () => {
+	it("maps a settled night to exactly the analysis columns", () => {
+		expect(sleepNightFromRow(fullRow)).toEqual({
+			logical_date: "2026-08-04",
+			melatonin_mg: 1.5,
+			total_sleep_s: 21840,
+			deep_s: 4020,
+			light_s: 13080,
+			rem_s: 4740,
+			awake_s: 1080,
+			awake_count: 3,
+			unmeasurable_sleep_s: 0,
+			bedtime_offset_min: 536.5333333333333,
+			sleep_score: 74,
+			sleep_need_baseline: 456,
+			sleep_need_actual: 471,
+			resting_hr: 51,
+			avg_hr: 54.5,
+			avg_overnight_hrv: 70,
+			hrv_baseline: 66,
+			hrv_weekly_avg: 68.5,
+			avg_respiration: 14.2,
+			avg_sleep_stress: 18.4,
+			avg_spo2: 95.5,
+			lowest_spo2: 89,
+			restless_moments: 22,
+			body_battery_change: 41,
+			sleep_start_local: "2026-08-03T23:56:00",
+			sleep_end_local: "2026-08-04T06:00:00",
+			score_feedback: "POSITIVE_OPTIMAL_STRUCTURE",
+			sleep_need_feedback: "NEED_MORE_RECOVERY",
+			hrv_status: "BALANCED",
+			sleep_window_confirmation_type: "enhanced_confirmed_final",
+		});
+	});
+
+	it("leaves provenance and derivable columns out", () => {
+		const night = sleepNightFromRow(fullRow);
+		for (const column of [
+			"garmin_calendar_date",
+			"sleep_start_gmt",
+			"sleep_end_gmt",
+			"logged_at",
+			"source",
+			"sleep_window_confirmed",
+			"deep_pct",
+			"rem_pct",
+			"light_pct",
+		]) {
+			expect(night).not.toHaveProperty(column);
+		}
+	});
+
+	it("omits a NULL column rather than emitting null", () => {
+		const night = sleepNightFromRow({ ...fullRow, sleep_score: null, hrv_status: null });
+		expect(night).not.toHaveProperty("sleep_score");
+		expect(night).not.toHaveProperty("hrv_status");
+		expect(night.total_sleep_s).toBe(21840);
+	});
+
+	it("keeps a zero, which is a measurement and not an absence", () => {
+		const night = sleepNightFromRow({ ...fullRow, awake_count: 0, body_battery_change: 0 });
+		expect(night.awake_count).toBe(0);
+		expect(night.body_battery_change).toBe(0);
+	});
+
+	it("reduces a melatonin-only partial row to the dose and its night", () => {
+		const partial: Row = {
+			logical_date: "2026-08-05",
+			garmin_calendar_date: "2026-08-05",
+			melatonin_mg: 0.5,
+			logged_at: "2026-08-04T23:10:00Z",
+			source: "claude",
+		};
+		expect(sleepNightFromRow(partial)).toEqual({
+			logical_date: "2026-08-05",
+			melatonin_mg: 0.5,
+		});
+	});
+
+	it("keys on logical_date, not the Garmin calendar date it can disagree with", () => {
+		const night = sleepNightFromRow({ ...fullRow, garmin_calendar_date: "2026-08-03" });
+		expect(night.logical_date).toBe("2026-08-04");
+	});
+});
+
+interface Statement {
+	sql: string;
+	params: unknown[];
+}
+
+/** Minimal D1 stand-in: records what was prepared, replays `changes` per statement in order. */
+function fakeDb(changes: number[]) {
+	const statements: Statement[] = [];
+	const db = {
+		prepare(sql: string) {
+			const statement: Statement = { sql, params: [] };
+			return {
+				bind(...params: unknown[]) {
+					statement.params = params;
+					statements.push(statement);
+					return statement;
+				},
+			};
+		},
+		batch: () => Promise.resolve(changes.map((c) => ({ meta: { changes: c } }))),
+	};
+	return { db: db as unknown as D1Database, statements };
+}
+
+describe("clearMelatonin", () => {
+	it("reports a dose cleared off a night that keeps its Garmin data", async () => {
+		const { db } = fakeDb([1, 0]);
+		await expect(clearMelatonin(db, "2026-08-04")).resolves.toBe("cleared");
+	});
+
+	it("reports the row removed when the dose was all it held", async () => {
+		const { db } = fakeDb([1, 1]);
+		await expect(clearMelatonin(db, "2026-08-05")).resolves.toBe("removed");
+	});
+
+	it("reports absent when the night had no dose", async () => {
+		const { db } = fakeDb([0, 0]);
+		await expect(clearMelatonin(db, "2026-08-04")).resolves.toBe("absent");
+	});
+
+	it("scopes the write to melatonin_mg and the delete to a row with no Garmin data", async () => {
+		const { db, statements } = fakeDb([1, 0]);
+		await clearMelatonin(db, "2026-08-04");
+
+		const [update, remove] = statements;
+		expect(update.sql).toMatch(/^UPDATE sleep SET melatonin_mg = NULL\b/);
+		expect(update.sql).not.toMatch(/,/);
+		expect(remove.sql).toContain("sleep_end_gmt IS NULL");
+		expect(update.params).toEqual(["2026-08-04"]);
+		expect(remove.params).toEqual(["2026-08-04"]);
+	});
+});
