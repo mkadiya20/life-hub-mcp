@@ -10,6 +10,7 @@ import { createEntry, type Entry } from "@/entry";
 import { melatoninNight } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema } from "@/schema";
+import { clearMelatonin, getSleepSummary } from "@/sleep";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
 
 const json = (data: unknown) => ({
@@ -165,6 +166,29 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 		);
 
 		this.server.registerTool(
+			"get_sleep_summary",
+			{
+				description:
+					"Nightly sleep rows for [start_date, end_date] inclusive — duration and stages, " +
+					"sleep score, bedtime, HRV/resting HR/respiration/SpO2, and the manual " +
+					"`melatonin_mg`. For sleep trends and for correlating sleep against melatonin dose. " +
+					"Dates here are WAKE dates: a night is filed under the Toronto calendar date it " +
+					"ENDED, so `2026-08-04` is the night slept into the morning of the 4th. This is not " +
+					"the 6am-day rule the nutrition and vitals tools use. A night missing from the " +
+					"results means no watch data for it, and a field missing from a night means that " +
+					"measurement is unavailable — neither is a zero.",
+				inputSchema: {
+					start_date: dateSchema,
+					end_date: dateSchema,
+				},
+			},
+			async ({ start_date, end_date }) => {
+				const nights = await getSleepSummary(this.db, start_date, end_date);
+				return json({ count: nights.length, nights });
+			},
+		);
+
+		this.server.registerTool(
 			"log_melatonin",
 			{
 				description:
@@ -199,6 +223,31 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					.bind(day, dose_mg, day, new Date().toISOString())
 					.run();
 				return json({ logical_date: day, melatonin_mg: dose_mg });
+			},
+		);
+
+		this.server.registerTool(
+			"clear_melatonin",
+			{
+				description:
+					"Remove a melatonin dose recorded against a night, for when one was logged that was " +
+					"never taken or landed on the wrong night. To CHANGE a dose, call log_melatonin " +
+					"again instead — it overwrites. Like log_melatonin this owns only the " +
+					"`melatonin_mg` column and never touches Garmin-sourced sleep data; the one " +
+					"exception is a row that exists solely because a dose was logged for a night the " +
+					"watch has no sleep for, which is deleted outright since nothing else is in it. " +
+					"`date` is the night's WAKE date and is required — this tool exists to fix a dose " +
+					"on the wrong night, so it never guesses which night you mean. Reports `cleared`, " +
+					"`removed` (the empty row went too), or `absent` (that night had no dose).",
+				inputSchema: {
+					date: dateSchema.describe(
+						"Wake date (YYYY-MM-DD) of the night whose dose should be cleared",
+					),
+				},
+			},
+			async ({ date }) => {
+				const outcome = await clearMelatonin(this.db, date);
+				return json({ logical_date: date, outcome });
 			},
 		);
 	}

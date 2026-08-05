@@ -34,6 +34,11 @@ Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_mis
 `mock_task_weaknesses`, `sleep`.
 
 - Entries carry a ULID `id` (stable identifier) and a `logical_date` (what dashboards group on).
+- **`sleep` is outside the registry.** Its primary key is `logical_date`, it has no ULID, stem
+  or envelope, and it is written externally — none of the `Adapter<>` contract fits. Its access
+  lives in `src/sleep.ts`, a peer of `src/store.ts`, NOT in `src/adapters/`. Registering it
+  would silently wire it into `get_entries` and `delete_entry`, which dispatch over the whole
+  registry, and a generic delete of a sleep row would break the two-writer rule below.
 - Daily/weekly totals are always DERIVED at read time, never stored as mutable aggregates.
 - Migrations are numbered SQL in `migrations/`, applied with
   `wrangler d1 migrations apply life-hub --remote`.
@@ -60,11 +65,12 @@ Writes are typed per entry type; reads are generic.
 | `log_weight` / `edit_weight` | |
 | `log_vitals` / `edit_vitals` | |
 | `log_mock` / `edit_mock` | TCF (French exam) mock results |
-| `log_melatonin` | writes ONLY `sleep.melatonin_mg` (see two-writer rule) |
+| `log_melatonin` / `clear_melatonin` | write and clear ONLY `sleep.melatonin_mg` (see two-writer rule) |
 | `get_entries` | generic, date-range, optional type filter |
 | `get_daily_totals` | nutrition rollups |
+| `get_sleep_summary` | nightly sleep rows, wake-dated; NULL columns omitted, never zeroed |
 | `get_mock_stats` | |
-| `delete_entry` | generic, by ULID |
+| `delete_entry` | generic, by ULID — adapter-registry types only, so never sleep |
 
 Access is fail-closed: an authenticated but unlisted GitHub user gets no tools at all.
 
@@ -90,6 +96,10 @@ The Python sync owns every Garmin-sourced column; `log_melatonin` owns `melatoni
 whole-row upsert from either side silently destroys the other's data. The sync's upsert
 `COALESCE`s melatonin; `log_melatonin` touches only its own column and creates a partial row if
 the night hasn't synced yet.
+
+Clearing is scoped on the same terms: `clear_melatonin` nulls the column and never deletes a
+synced night. It drops the row only where `sleep_end_gmt IS NULL` — the sync sets that on every
+row it writes, so NULL there means the row exists solely because a dose was logged against it.
 
 Related: a night with no main sleep block writes **no row** — never a zero-filled one. Genuinely
 absent fields are `NULL`, never `0`.
