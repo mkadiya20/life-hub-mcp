@@ -13,6 +13,10 @@ body:
 
         Only the first field is required. Capture the idea now, fill in the rest later.
 
+        After creation, apply exactly one broad subject label: `area:health`, `area:finance`,
+        `area:learning`, or `area:platform`. Add `research`, `bug`, or `blocked` only when that
+        qualifier materially changes how the issue should be handled.
+
   - type: textarea
     id: idea
     attributes:
