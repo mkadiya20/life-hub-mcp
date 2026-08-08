@@ -124,15 +124,23 @@ that user's login/2FA and would break the pipeline silently.
 
 ## Tracking work
 
-- **Independently shippable ideas → GitHub issues** (`idea` label, `next` when promoted). The
-  issue template is at `.github/ISSUE_TEMPLATE/idea.yml`.
+- **Someday ideas → Idea issues** (`idea` label) using
+  `.github/ISSUE_TEMPLATE/idea.yml`. An Idea is worth keeping but is not ready to do; its
+  defining field is a concrete **Trigger** — the condition that promotes it from someday to now.
+- **Actionable work → Work issues** (`next` label) using
+  `.github/ISSUE_TEMPLATE/work.yml`. A Work issue is ready to do now; its defining field is
+  concrete **Done when** criteria describing the observable state required to close it.
+- Research-backed Work should record the evidence it rests on and distinguish any assumptions
+  from durable requirements. If later evidence invalidates an assumption, update or supersede
+  the issue rather than preserving a stale premise as if it were a software invariant.
+- Keep every issue **independently shippable and self-contained**. Reference code, migrations,
+  tests, and durable issue relationships directly from the issue. Use explicit relationships
+  such as `Supersedes #8`, `Blocked by #21`, or `Follow-up to #2` when they clarify the graph.
 - **One outcome with interdependent parts → a plan doc** in `plans/`, named
   `<issue>-<slug>.md` so it points back at the ticket it executes. Kept after shipping as a
   reference for why the change took the shape it did. A **Status:** line under the title says
-  whether it is a proposal or a record, so a reader can tell without checking git.
-- Issues must still be **self-contained**. A plan is a record of one change; the issue is the
-  durable statement of the problem. Reference code, migrations, and tests from an issue, not
-  the plan doc.
+  whether it is a proposal or a record, so a reader can tell without checking git. The plan is
+  the implementation record; the issue remains the durable statement of the problem and outcome.
 
 ## Conventions
 
