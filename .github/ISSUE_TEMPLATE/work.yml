@@ -1,0 +1,89 @@
+name: Work
+description: Actionable work with a defined outcome and completion condition.
+labels: ["next"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For work that is ready to do now.
+
+        Keep the issue self-contained and describe the durable outcome, not an implementation
+        checklist. If one outcome needs several interdependent implementation steps, put those
+        details in a plan doc and keep the issue focused on the problem and completion condition.
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome / problem
+      description: What is wrong now, or what should become true when this ships?
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: Why this is worth doing now. State the user, reliability, or maintenance impact.
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence / current behavior
+      description: >-
+        Optional reproduction evidence, production incidents, measurements, research basis, or
+        assumptions. For research-backed work, distinguish evidence from assumptions so a later
+        finding can invalidate the premise without being confused with a permanent requirement.
+    validations:
+      required: false
+
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Observable conditions that must be true before the issue can be closed.
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints / invariants
+      description: >-
+        Architectural or correctness rules the solution must preserve. Prefer referencing existing
+        repo rules or code over duplicating long explanations here.
+    validations:
+      required: false
+
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies / gates
+      description: Actual prerequisites or blockers. Leave empty when the work can ship independently.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: Rough sense of cost — enough to tell an afternoon from a project.
+      options:
+        - afternoon
+        - weekend
+        - multi-session
+        - unknown
+    validations:
+      required: false
+
+  - type: input
+    id: related
+    attributes:
+      label: Related
+      description: >-
+        Code paths, migrations, tests, or other issues. Use explicit relationships when useful,
+        for example "Supersedes #8", "Blocked by #21", or "Follow-up to #2".
+      placeholder: e.g. src/index.ts, migrations/0004_sleep_expand.sql, Supersedes #8
+    validations:
+      required: false
