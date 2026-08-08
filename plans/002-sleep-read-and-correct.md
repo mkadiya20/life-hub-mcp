@@ -1,6 +1,6 @@
 # Sleep read and correction path (issue #2)
 
-**Status:** proposal.
+**Status:** shipped 2026-08-05 in #15 (`71d2b62`); #2 closed.
 
 ## Context
 
@@ -156,9 +156,10 @@ app on merge.
 
 ## Noted, not in scope
 
-Issue #10 (sync trigger hour) is closer to answerable than its 2026-08-11 trigger implies, with
-one wrinkle worth putting on the issue: all seven scheduled runs returned
-`enhanced_confirmed_final` for every night including the freshest, but each fired 1h07m to
-2h31m late — 15:07 to 16:31 UTC, roughly 11:07 to 12:31 Toronto. Those samples validate a
-~11:30 Toronto pull, not the nominal 10:00 one. GitHub's cron queueing may already be doing
-what #10 was going to propose doing deliberately.
+Issue #10 (sync trigger hour) is answerable now, and the answer is recorded there rather than
+here: four of nine usable scheduled runs missed the freshest night entirely, and the
+`confirmation=` counts the issue proposed measuring have no variance to measure.
+
+An earlier revision of this section claimed those runs all captured their freshest night. That
+was wrong — the scan behind it grepped for `no main block` while the log string is
+`no main sleep block`, so every skipped night was invisible.
