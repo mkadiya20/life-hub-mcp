@@ -11,6 +11,10 @@ body:
         checklist. If one outcome needs several interdependent implementation steps, put those
         details in a plan doc and keep the issue focused on the problem and completion condition.
 
+        After creation, apply exactly one broad subject label: `area:health`, `area:finance`,
+        `area:learning`, or `area:platform`. Add `research`, `bug`, or `blocked` only when that
+        qualifier materially changes how the issue should be handled.
+
   - type: textarea
     id: outcome
     attributes:
