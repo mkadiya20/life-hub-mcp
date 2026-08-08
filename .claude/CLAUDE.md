@@ -124,23 +124,34 @@ that user's login/2FA and would break the pipeline silently.
 
 ## Tracking work
 
-- **Someday ideas → Idea issues** (`idea` label) using
-  `.github/ISSUE_TEMPLATE/idea.yml`. An Idea is worth keeping but is not ready to do; its
-  defining field is a concrete **Trigger** — the condition that promotes it from someday to now.
-- **Actionable work → Work issues** (`next` label) using
-  `.github/ISSUE_TEMPLATE/work.yml`. A Work issue is ready to do now; its defining field is
-  concrete **Done when** criteria describing the observable state required to close it.
-- Research-backed Work should record the evidence it rests on and distinguish any assumptions
-  from durable requirements. If later evidence invalidates an assumption, update or supersede
-  the issue rather than preserving a stale premise as if it were a software invariant.
-- Keep every issue **independently shippable and self-contained**. Reference code, migrations,
-  tests, and durable issue relationships directly from the issue. Use explicit relationships
-  such as `Supersedes #8`, `Blocked by #21`, or `Follow-up to #2` when they clarify the graph.
+- **Idea issues** are worth remembering but are not ready to do. They carry `idea` and name a
+  concrete **Trigger** that would promote them. Template: `.github/ISSUE_TEMPLATE/idea.yml`.
+- **Work issues** are actionable now. They carry `next` and name observable **Done when**
+  conditions. Template: `.github/ISSUE_TEMPLATE/work.yml`.
+- `idea` and `next` are workflow-state labels and are mutually exclusive.
+- Optional qualifier labels add only information that changes how the issue is handled:
+  - `bug` — current behavior is incorrect or unreliable.
+  - `research` — the outcome is resolving an unknown or making a documented decision.
+  - `blocked` — otherwise-actionable work cannot proceed until a named dependency or condition clears.
+- Every issue gets exactly one broad subject label:
+  - `area:health` — sleep, nutrition, weight, vitals, substances, exercise, Garmin, and related health data.
+  - `area:finance` — finance data, tools, analysis, and workflows.
+  - `area:learning` — TCF/French and other learning or study tracking.
+  - `area:platform` — shared MCP architecture, auth, storage, CI, notifications, generic analysis,
+    and other cross-domain infrastructure.
+  Label by the outcome the issue serves. Do not add narrower topic labels until the backlog is
+  large enough that filtering by them would be useful.
+- Research-backed issues should distinguish **evidence** from **assumptions** when the outcome
+  depends on claims that later findings could invalidate.
+- Use explicit relationships in `Related` when useful: `Supersedes #8`, `Blocked by #21`,
+  `Follow-up to #2`.
 - **One outcome with interdependent parts → a plan doc** in `plans/`, named
   `<issue>-<slug>.md` so it points back at the ticket it executes. Kept after shipping as a
   reference for why the change took the shape it did. A **Status:** line under the title says
-  whether it is a proposal or a record, so a reader can tell without checking git. The plan is
-  the implementation record; the issue remains the durable statement of the problem and outcome.
+  whether it is a proposal or a record, so a reader can tell without checking git.
+- Issues must still be **self-contained**. A plan is a record of one change; the issue is the
+  durable statement of the problem. Reference code, migrations, and tests from an issue, not
+  the plan doc.
 
 ## Conventions
 
