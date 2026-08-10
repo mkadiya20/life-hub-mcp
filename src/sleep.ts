@@ -51,8 +51,63 @@ const TEXT_COLUMNS = [
 type NumericColumn = (typeof NUMERIC_COLUMNS)[number];
 type TextColumn = (typeof TEXT_COLUMNS)[number];
 
-/** One night. Every field but `logical_date` is optional — see `sleepNightFromRow`. */
-export type SleepNight = { logical_date: string } & Partial<Record<NumericColumn, number>> &
+/**
+ * Garmin's configured normal-sleep window feeds its detection prior, so nights measured under
+ * different windows are products of different measurement setups and are not directly
+ * comparable. The window is not recoverable from the payload — `dailySleepDTO` has no field for
+ * it and the `autoSleep*` timestamps are always null — so changes are recorded here.
+ *
+ * `effective_from` is the first WAKE date measured under that window: sleep is wake-dated, so an
+ * evening reconfiguration first affects the night ending the next morning, the same relationship
+ * `melatoninNight()` encodes. Ordered oldest first.
+ */
+export interface SleepWindowEpoch {
+	/** First wake date measured under `window`. */
+	effective_from: string;
+	/** The configured window, as set on the watch. */
+	window: string;
+}
+
+export const SLEEP_WINDOW_EPOCHS: readonly SleepWindowEpoch[] = [
+	{ effective_from: "2026-07-18", window: "00:00-08:00" }, // first night of Garmin data
+	{ effective_from: "2026-08-10", window: "03:00-11:00" },
+];
+
+/** The configured sleep window a night was measured under. */
+export function sleepWindowFor(logicalDate: string): string {
+	let epoch = SLEEP_WINDOW_EPOCHS[0];
+	for (const candidate of SLEEP_WINDOW_EPOCHS) {
+		if (candidate.effective_from <= logicalDate) epoch = candidate;
+	}
+	return epoch.window;
+}
+
+/**
+ * One warning per epoch boundary the range crosses. A range inside a single epoch returns none,
+ * so an ordinary read is unchanged.
+ */
+export function sleepWindowWarnings(startDate: string, endDate: string): string[] {
+	const warnings: string[] = [];
+	for (let i = 1; i < SLEEP_WINDOW_EPOCHS.length; i++) {
+		const { effective_from, window } = SLEEP_WINDOW_EPOCHS[i];
+		if (effective_from > startDate && effective_from <= endDate) {
+			warnings.push(
+				`Range spans a change in how sleep was measured: the Garmin sleep window went from ` +
+					`${SLEEP_WINDOW_EPOCHS[i - 1].window} to ${window} on ${effective_from} (wake date). ` +
+					`Nights on either side are not directly comparable — compare within a window, not across.`,
+			);
+		}
+	}
+	return warnings;
+}
+
+/**
+ * One night. Every column is optional — see `sleepNightFromRow`. `configured_sleep_window` is
+ * derived from the date rather than stored, so it is always present.
+ */
+export type SleepNight = { logical_date: string; configured_sleep_window: string } & Partial<
+	Record<NumericColumn, number>
+> &
 	Partial<Record<TextColumn, string>>;
 
 /**
@@ -60,7 +115,11 @@ export type SleepNight = { logical_date: string } & Partial<Record<NumericColumn
  * the watch missed reads as an absent measurement instead of a wall of nulls.
  */
 export function sleepNightFromRow(row: Row): SleepNight {
-	const night: SleepNight = { logical_date: String(row.logical_date) };
+	const logicalDate = String(row.logical_date);
+	const night: SleepNight = {
+		logical_date: logicalDate,
+		configured_sleep_window: sleepWindowFor(logicalDate),
+	};
 
 	for (const col of NUMERIC_COLUMNS) {
 		const value = numOrNull(row[col]);

@@ -104,6 +104,15 @@ row it writes, so NULL there means the row exists solely because a dose was logg
 Related: a night with no main sleep block writes **no row** — never a zero-filled one. Genuinely
 absent fields are `NULL`, never `0`.
 
+**3. Garmin's configured sleep window is a measurement input, and it changes.**
+
+The watch's normal-sleep window feeds Garmin's detection prior, so nights measured under
+different windows are not directly comparable. It is not recoverable from the payload, so changes
+are recorded in `SLEEP_WINDOW_EPOCHS` (`src/sleep.ts`) — `effective_from` is a WAKE date, since
+an evening reconfiguration first affects the night ending the next morning. Reads tag each night
+with `configured_sleep_window` and warn when a range spans a change. Do not pool nights across
+one.
+
 ## Automation
 
 Three path-filtered workflows, so a change to one half never triggers the other:

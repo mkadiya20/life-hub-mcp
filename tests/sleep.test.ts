@@ -7,6 +7,8 @@ import {
 	logMelatoninInput,
 	MAX_MELATONIN_MG,
 	sleepNightFromRow,
+	sleepWindowFor,
+	sleepWindowWarnings,
 } from "@/sleep";
 
 /** A settled night as the sync writes it: every column populated. */
@@ -57,6 +59,7 @@ describe("sleepNightFromRow", () => {
 	it("maps a settled night to exactly the analysis columns", () => {
 		expect(sleepNightFromRow(fullRow)).toEqual({
 			logical_date: "2026-08-04",
+			configured_sleep_window: "00:00-08:00",
 			melatonin_mg: 1.5,
 			total_sleep_s: 21840,
 			deep_s: 4020,
@@ -130,6 +133,7 @@ describe("sleepNightFromRow", () => {
 		};
 		expect(sleepNightFromRow(partial)).toEqual({
 			logical_date: "2026-08-05",
+			configured_sleep_window: "00:00-08:00",
 			melatonin_mg: 0.5,
 		});
 	});
@@ -215,6 +219,63 @@ describe("getSleepSummary date range", () => {
 	it("allows a single-day range", async () => {
 		const { db } = fakeDb([]);
 		await expect(getSleepSummary(db, "2026-08-04", "2026-08-04")).resolves.toEqual([]);
+	});
+});
+
+describe("configured sleep window", () => {
+	const BOUNDARY = "2026-08-10";
+	const OLD = "00:00-08:00";
+	const NEW = "03:00-11:00";
+
+	it("reports the window a night was measured under", () => {
+		expect(sleepWindowFor("2026-07-25")).toBe(OLD);
+		expect(sleepWindowFor("2026-08-11")).toBe(NEW);
+	});
+
+	it("puts the boundary date itself in the new epoch", () => {
+		expect(sleepWindowFor(BOUNDARY)).toBe(NEW);
+		expect(sleepWindowFor("2026-08-09")).toBe(OLD);
+	});
+
+	it("falls back to the first epoch for a date before any recorded window", () => {
+		expect(sleepWindowFor("2020-01-01")).toBe(OLD);
+	});
+
+	it("tags every night returned by a read", () => {
+		const night = sleepNightFromRow({ ...fullRow, logical_date: "2026-08-11" });
+		expect(night.configured_sleep_window).toBe(NEW);
+	});
+
+	it("stays on a night that has nothing but a dose", () => {
+		const night = sleepNightFromRow({ logical_date: "2026-07-20", melatonin_mg: 3 });
+		expect(night.configured_sleep_window).toBe(OLD);
+	});
+});
+
+describe("sleepWindowWarnings", () => {
+	it("says nothing for a range entirely before the change", () => {
+		expect(sleepWindowWarnings("2026-07-20", "2026-08-09")).toEqual([]);
+	});
+
+	it("says nothing for a range entirely after the change", () => {
+		expect(sleepWindowWarnings("2026-08-10", "2026-08-20")).toEqual([]);
+	});
+
+	it("warns once for a range spanning the change, naming the date and both windows", () => {
+		const [warning, ...rest] = sleepWindowWarnings("2026-08-01", "2026-08-15");
+		expect(rest).toEqual([]);
+		expect(warning).toContain("2026-08-10");
+		expect(warning).toContain("00:00-08:00");
+		expect(warning).toContain("03:00-11:00");
+	});
+
+	it("does not warn on a single day, which spans nothing", () => {
+		expect(sleepWindowWarnings("2026-08-10", "2026-08-10")).toEqual([]);
+		expect(sleepWindowWarnings("2026-08-09", "2026-08-09")).toEqual([]);
+	});
+
+	it("warns on the tightest range that actually crosses", () => {
+		expect(sleepWindowWarnings("2026-08-09", "2026-08-10")).toHaveLength(1);
 	});
 });
 

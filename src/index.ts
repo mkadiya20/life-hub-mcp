@@ -10,7 +10,7 @@ import { createEntry, type Entry } from "@/entry";
 import { melatoninNight } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema } from "@/schema";
-import { clearMelatonin, getSleepSummary, logMelatoninInput } from "@/sleep";
+import { clearMelatonin, getSleepSummary, logMelatoninInput, sleepWindowWarnings } from "@/sleep";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
 
 const json = (data: unknown) => ({
@@ -176,7 +176,10 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"ENDED, so `2026-08-04` is the night slept into the morning of the 4th. This is not " +
 					"the 6am-day rule the nutrition and vitals tools use. A night missing from the " +
 					"results means no watch data for it, and a field missing from a night means that " +
-					"measurement is unavailable — neither is a zero.",
+					"measurement is unavailable — neither is a zero. Each night carries the " +
+					"`configured_sleep_window` it was measured under; if `warnings` is present the range " +
+					"spans a change to that window, and nights on either side are not directly " +
+					"comparable, so compare within a window rather than averaging across the change.",
 				inputSchema: {
 					start_date: dateSchema,
 					end_date: dateSchema,
@@ -184,7 +187,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			},
 			async ({ start_date, end_date }) => {
 				const nights = await getSleepSummary(this.db, start_date, end_date);
-				return json({ count: nights.length, nights });
+				const warnings = sleepWindowWarnings(start_date, end_date);
+				return json({ count: nights.length, nights, ...(warnings.length > 0 && { warnings }) });
 			},
 		);
 
