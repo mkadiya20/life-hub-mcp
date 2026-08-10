@@ -1,5 +1,6 @@
-"""Sleep sync: pull (sleep + HRV) -> archive -> extract -> upsert. Archive before extract;
-missing nights write no row.
+"""Sleep sync: pull (sleep + HRV) -> extract -> archive -> upsert. A night with no main sleep
+block writes no row and is not archived. A failed archive is reported at the end, not fatal to
+the D1 write.
 
   garmin-sync                       # sync last night
   garmin-sync --date 2026-07-25     # a specific night
@@ -14,6 +15,8 @@ import argparse
 import json
 import sys
 from datetime import date, datetime, timedelta
+
+import httpx
 
 from .archive import archive_raw, load_archived, raw_key
 from .config import load_config
@@ -48,6 +51,21 @@ def _summarize(row: SleepRow) -> str:
     )
 
 
+def _archive_note(r2: R2Client, raw: dict, logical_date: str, failures: list[str]) -> str:
+    """Archive the raw payload and describe the outcome for the run log.
+
+    A transport failure is recorded and reported at the end, never raised: D1 is the source of
+    truth, and a night Garmin already returned must not be discarded because a blob store was
+    briefly unreachable. Anything other than a transport error still propagates — a payload that
+    cannot be serialized is a defect, not a hiccup.
+    """
+    try:
+        return f"(archived {archive_raw(r2, raw, logical_date)})"
+    except httpx.HTTPError as exc:
+        failures.append(logical_date)
+        return f"(ARCHIVE FAILED: {exc})"
+
+
 def _emit(row: SleepRow, cdate: str, d1: D1Client | None, extra: str) -> None:
     if row.garmin_calendar_date != row.logical_date:
         print(
@@ -77,6 +95,7 @@ def run(
 
     written = 0
     skipped = 0
+    archive_failures: list[str] = []
     for cdate in _dates_to_sync(target, backfill):
         if from_archive:
             # Archives are keyed by logical_date, so cdate is read as one here; live mode below
@@ -99,13 +118,23 @@ def run(
         if from_archive:
             extra = "(from archive)"
         else:
-            extra = f"(archived {archive_raw(r2, raw, row.logical_date)})"
+            extra = _archive_note(r2, raw, row.logical_date, archive_failures)
 
         _emit(row, cdate, d1, extra)
         written += 1
 
     verb = "would write" if dry_run else "wrote"
     print(f"\nDone: {verb} {written} row(s), skipped {skipped} night(s).")
+
+    if archive_failures:
+        print(
+            f"ERROR: raw archive failed for {len(archive_failures)} night(s): "
+            f"{', '.join(archive_failures)}. The D1 rows were written. Re-run those dates "
+            f"while Garmin still serves them — the intraday arrays are not re-obtainable "
+            f"once they age out of Garmin's history window.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
