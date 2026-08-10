@@ -10,7 +10,7 @@ import { createEntry, type Entry } from "@/entry";
 import { melatoninNight } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema } from "@/schema";
-import { clearMelatonin, getSleepSummary } from "@/sleep";
+import { clearMelatonin, getSleepSummary, logMelatoninInput } from "@/sleep";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
 
 const json = (data: unknown) => ({
@@ -199,28 +199,23 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"to, identified by its WAKE date — the morning it ends, not the evening it starts. " +
 					"Backdating is expected (doses are often logged the next day); omit it only for a " +
 					"dose taken now, for the night now beginning. Absence of a call = NULL " +
-					"(unconfirmed), never a default dose.",
-				inputSchema: {
-					dose_mg: z.number().positive().describe("Melatonin dose in milligrams"),
-					date: dateSchema
-						.optional()
-						.describe(
-							"Wake date (YYYY-MM-DD) of the night the dose applies to; defaults to the " +
-								"night now beginning",
-						),
-				},
+					"(unconfirmed), never a default dose. Re-calling for the same night overwrites " +
+					"both the dose and its `input_text`, so restate the message when correcting one.",
+				inputSchema: logMelatoninInput,
 			},
-			async ({ dose_mg, date }) => {
+			async ({ dose_mg, date, input_text }) => {
 				const day = date ?? melatoninNight();
-				// Column-scoped: writes only melatonin_mg. garmin_calendar_date is a placeholder on a
-				// partial row (both NOT NULL); the nightly sync overwrites it and leaves melatonin_mg.
+				// Column-scoped: writes only the melatonin_* columns. garmin_calendar_date is a
+				// placeholder on a partial row (both NOT NULL); the nightly sync overwrites it.
 				await this.db
 					.prepare(
-						"INSERT INTO sleep (logical_date, melatonin_mg, garmin_calendar_date, logged_at, source) " +
-							"VALUES (?, ?, ?, ?, 'claude') " +
-							"ON CONFLICT(logical_date) DO UPDATE SET melatonin_mg = excluded.melatonin_mg",
+						"INSERT INTO sleep " +
+							"(logical_date, melatonin_mg, melatonin_input_text, garmin_calendar_date, logged_at, source) " +
+							"VALUES (?, ?, ?, ?, ?, 'claude') " +
+							"ON CONFLICT(logical_date) DO UPDATE SET melatonin_mg = excluded.melatonin_mg, " +
+							"melatonin_input_text = excluded.melatonin_input_text",
 					)
-					.bind(day, dose_mg, day, new Date().toISOString())
+					.bind(day, dose_mg, input_text ?? null, day, new Date().toISOString())
 					.run();
 				return json({ logical_date: day, melatonin_mg: dose_mg });
 			},
@@ -233,7 +228,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"Remove a melatonin dose recorded against a night, for when one was logged that was " +
 					"never taken or landed on the wrong night. To CHANGE a dose, call log_melatonin " +
 					"again instead — it overwrites. Like log_melatonin this owns only the " +
-					"`melatonin_mg` column and never touches Garmin-sourced sleep data; the one " +
+					"melatonin columns — the dose and its audit text go together — and never " +
+					"touches Garmin-sourced sleep data; the one " +
 					"exception is a row that exists solely because a dose was logged for a night the " +
 					"watch has no sleep for, which is deleted outright since nothing else is in it. " +
 					"`date` is the night's WAKE date and is required — this tool exists to fix a dose " +

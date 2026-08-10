@@ -65,7 +65,7 @@ Writes are typed per entry type; reads are generic.
 | `log_weight` / `edit_weight` | |
 | `log_vitals` / `edit_vitals` | |
 | `log_mock` / `edit_mock` | TCF (French exam) mock results |
-| `log_melatonin` / `clear_melatonin` | write and clear ONLY `sleep.melatonin_mg` (see two-writer rule) |
+| `log_melatonin` / `clear_melatonin` | write and clear ONLY the `sleep.melatonin_*` columns (see two-writer rule) |
 | `get_entries` | generic, date-range, optional type filter |
 | `get_daily_totals` | nutrition rollups |
 | `get_sleep_summary` | nightly sleep rows, wake-dated; NULL columns omitted, never zeroed |
@@ -92,7 +92,7 @@ fields have the offset already baked in — converting them double-applies it (v
 
 **2. The `sleep` table has two writers. Both must be column-scoped.**
 
-The Python sync owns every Garmin-sourced column; `log_melatonin` owns `melatonin_mg`. A naive
+The Python sync owns every Garmin-sourced column; `log_melatonin` owns the `melatonin_*` ones. A naive
 whole-row upsert from either side silently destroys the other's data. The sync's upsert
 `COALESCE`s melatonin; `log_melatonin` touches only its own column and creates a partial row if
 the night hasn't synced yet.

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Row } from "@/rows";
-import { clearMelatonin, sleepNightFromRow } from "@/sleep";
+import { melatoninNight } from "@/logical-date";
+import {
+	clearMelatonin,
+	getSleepSummary,
+	logMelatoninInput,
+	MAX_MELATONIN_MG,
+	sleepNightFromRow,
+} from "@/sleep";
 
 /** A settled night as the sync writes it: every column populated. */
 const fullRow: Row = {
@@ -43,6 +50,7 @@ const fullRow: Row = {
 	hrv_baseline: 66,
 	hrv_weekly_avg: 68.5,
 	hrv_status: "BALANCED",
+	melatonin_input_text: "1.5mg gummy around 11",
 };
 
 describe("sleepNightFromRow", () => {
@@ -78,6 +86,7 @@ describe("sleepNightFromRow", () => {
 			sleep_need_feedback: "NEED_MORE_RECOVERY",
 			hrv_status: "BALANCED",
 			sleep_window_confirmation_type: "enhanced_confirmed_final",
+			melatonin_input_text: "1.5mg gummy around 11",
 		});
 	});
 
@@ -136,8 +145,9 @@ interface Statement {
 	params: unknown[];
 }
 
-/** Minimal D1 stand-in: records what was prepared, replays `changes` per statement in order. */
-function fakeDb(changes: number[]) {
+/** Minimal D1 stand-in: records what was prepared, replays `changes` per statement in order.
+ * `all()` returns `rows`, so a read path can be exercised without a database. */
+function fakeDb(changes: number[], rows: Row[] = []) {
 	const statements: Statement[] = [];
 	const db = {
 		prepare(sql: string) {
@@ -146,7 +156,7 @@ function fakeDb(changes: number[]) {
 				bind(...params: unknown[]) {
 					statement.params = params;
 					statements.push(statement);
-					return statement;
+					return { ...statement, all: () => Promise.resolve({ results: rows }) };
 				},
 			};
 		},
@@ -171,15 +181,75 @@ describe("clearMelatonin", () => {
 		await expect(clearMelatonin(db, "2026-08-04")).resolves.toBe("absent");
 	});
 
-	it("scopes the write to melatonin_mg and the delete to a row with no Garmin data", async () => {
+	it("writes only melatonin-owned columns, and deletes only a row with no Garmin data", async () => {
 		const { db, statements } = fakeDb([1, 0]);
 		await clearMelatonin(db, "2026-08-04");
 
 		const [update, remove] = statements;
-		expect(update.sql).toMatch(/^UPDATE sleep SET melatonin_mg = NULL\b/);
-		expect(update.sql).not.toMatch(/,/);
+		// The two-writer rule, pinned on the assignment list itself: whatever this statement
+		// grows, every column it sets must belong to the manual melatonin path.
+		const assigned = (update.sql.match(/SET (.*?) WHERE/s)?.[1] ?? "")
+			.split(",")
+			.map((a) => a.trim().split(/\s*=/)[0]);
+		expect(assigned).toEqual(["melatonin_mg", "melatonin_input_text"]);
 		expect(remove.sql).toContain("sleep_end_gmt IS NULL");
 		expect(update.params).toEqual(["2026-08-04"]);
 		expect(remove.params).toEqual(["2026-08-04"]);
+	});
+
+	it("clears the dose and its audit text together", async () => {
+		const { db, statements } = fakeDb([1, 0]);
+		await clearMelatonin(db, "2026-08-04");
+		expect(statements[0].sql).toContain("melatonin_input_text = NULL");
+	});
+});
+
+describe("getSleepSummary date range", () => {
+	it("rejects a reversed range instead of reporting an empty stretch", async () => {
+		const { db } = fakeDb([]);
+		await expect(getSleepSummary(db, "2026-08-08", "2026-08-01")).rejects.toThrow(
+			/start_date .* is after end_date/,
+		);
+	});
+
+	it("allows a single-day range", async () => {
+		const { db } = fakeDb([]);
+		await expect(getSleepSummary(db, "2026-08-04", "2026-08-04")).resolves.toEqual([]);
+	});
+});
+
+describe("log_melatonin input validation", () => {
+	const dose = logMelatoninInput.dose_mg;
+	const date = logMelatoninInput.date;
+
+	it("rejects a dose above the ceiling, and accepts one at it", () => {
+		expect(dose.safeParse(99999).success).toBe(false);
+		expect(dose.safeParse(MAX_MELATONIN_MG).success).toBe(true);
+		expect(dose.safeParse(3).success).toBe(true);
+	});
+
+	it("still rejects zero and negative doses", () => {
+		expect(dose.safeParse(0).success).toBe(false);
+		expect(dose.safeParse(-1).success).toBe(false);
+	});
+
+	it("rejects a night beyond the one now beginning", () => {
+		expect(date.safeParse("2030-01-01").success).toBe(false);
+	});
+
+	it("accepts the night now beginning, and any past night", () => {
+		expect(date.safeParse(melatoninNight()).success).toBe(true);
+		expect(date.safeParse("2026-07-18").success).toBe(true);
+	});
+
+	it("keeps the calendar validation it already had", () => {
+		expect(date.safeParse("2026-02-30").success).toBe(false);
+		expect(date.safeParse("2026-8-4").success).toBe(false);
+	});
+
+	it("leaves date and input_text optional", () => {
+		expect(date.safeParse(undefined).success).toBe(true);
+		expect(logMelatoninInput.input_text.safeParse(undefined).success).toBe(true);
+		expect(logMelatoninInput.input_text.safeParse("3mg gummy before bed").success).toBe(true);
 	});
 });

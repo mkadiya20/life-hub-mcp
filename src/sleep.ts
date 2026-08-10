@@ -1,9 +1,13 @@
 /**
- * Read side of the `sleep` table. Deliberately outside the adapter registry: sleep rows are
- * keyed on `logical_date` with no ULID, carry no envelope, and are written by the external
- * Garmin sync, so none of the `Adapter<>` contract applies.
+ * The `sleep` table: reads, and the manual melatonin columns. Deliberately outside the adapter
+ * registry — sleep rows are keyed on `logical_date` with no ULID, carry no envelope, and are
+ * written by the external Garmin sync, so none of the `Adapter<>` contract applies. Tool input
+ * schemas live here rather than in index.ts, the way each adapter owns its own.
  */
+import { z } from "zod";
+import { melatoninNight } from "@/logical-date";
 import { numOrNull, type Row, strOrNull } from "@/rows";
+import { dateSchema, inputTextSchema } from "@/schema";
 
 // The columns worth reading back. `garmin_calendar_date`, the `*_gmt` timestamps, `logged_at`
 // and `source` are provenance rather than analysis inputs; `deep_pct`/`rem_pct`/`light_pct` are
@@ -41,6 +45,7 @@ const TEXT_COLUMNS = [
 	"sleep_need_feedback",
 	"hrv_status",
 	"sleep_window_confirmation_type",
+	"melatonin_input_text",
 ] as const;
 
 type NumericColumn = (typeof NUMERIC_COLUMNS)[number];
@@ -75,6 +80,11 @@ export async function getSleepSummary(
 	startDate: string,
 	endDate: string,
 ): Promise<SleepNight[]> {
+	// An inverted range matches no rows, which is indistinguishable from a genuinely empty
+	// stretch. Reject it so a transposed argument is a visible error, not an empty answer.
+	if (startDate > endDate) {
+		throw new Error(`start_date (${startDate}) is after end_date (${endDate})`);
+	}
 	const { results } = await db
 		.prepare(
 			"SELECT * FROM sleep WHERE logical_date >= ? AND logical_date <= ? ORDER BY logical_date",
@@ -83,6 +93,31 @@ export async function getSleepSummary(
 		.all<Row>();
 	return results.map(sleepNightFromRow);
 }
+
+// Ceiling for a melatonin dose. Real doses run ~0.5–10mg, so this rejects a mistyped entry
+// without constraining use. A dose is a number the user states, so nothing else bounds it.
+export const MAX_MELATONIN_MG = 20;
+
+/** A melatonin night: a wake date no later than the night now beginning. */
+export const melatoninDateSchema = dateSchema.refine(
+	(d) => d <= melatoninNight(),
+	"date cannot be after the night now beginning — a dose cannot be taken for a future night",
+);
+
+export const logMelatoninInput = {
+	dose_mg: z
+		.number()
+		.positive()
+		.max(MAX_MELATONIN_MG)
+		.describe(`Melatonin dose in milligrams (max ${MAX_MELATONIN_MG})`),
+	date: melatoninDateSchema
+		.optional()
+		.describe(
+			"Wake date (YYYY-MM-DD) of the night the dose applies to; defaults to the night now " +
+				"beginning. Cannot be a later night than that.",
+		),
+	input_text: inputTextSchema.optional(),
+};
 
 /**
  * `cleared` — the dose is gone and the night's Garmin data is untouched.
@@ -104,7 +139,8 @@ export async function clearMelatonin(db: D1Database, date: string): Promise<Clea
 	const [update, remove] = await db.batch([
 		db
 			.prepare(
-				"UPDATE sleep SET melatonin_mg = NULL WHERE logical_date = ? AND melatonin_mg IS NOT NULL",
+				"UPDATE sleep SET melatonin_mg = NULL, melatonin_input_text = NULL " +
+					"WHERE logical_date = ? AND melatonin_mg IS NOT NULL",
 			)
 			.bind(date),
 		db
