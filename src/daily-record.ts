@@ -11,10 +11,11 @@ import type { ColumnDoc, Row } from "@/rows";
 import { numOrNull, strOrNull } from "@/rows";
 
 /** One row. Every column is optional — absent means unmeasured, never zero. */
-export type DailyRow<N extends string, T extends string> = { logical_date: string } & Partial<
-	Record<N, number>
-> &
-	Partial<Record<T, string>>;
+export type DailyRow<N extends string, T extends string, B extends string = never> = {
+	logical_date: string;
+} & Partial<Record<N, number>> &
+	Partial<Record<T, string>> &
+	Partial<Record<B, boolean>>;
 
 export interface ClearSpec {
 	/** Columns to null. All of them must belong to the caller's writer. */
@@ -32,20 +33,24 @@ export interface ClearSpec {
  */
 export type ClearOutcome = "cleared" | "removed" | "absent";
 
-export function dailyRecord<N extends string, T extends string>(
+export function dailyRecord<N extends string, T extends string, B extends string = never>(
 	table: string,
 	numeric: readonly N[],
 	text: readonly T[],
+	// SQLite has no boolean. These are stored 0/1 and read back as true/false, so a caller
+	// never has to remember which columns are secretly integers.
+	boolean: readonly B[] = [] as readonly B[],
 ) {
 	return {
 		table,
 		numeric,
 		text,
+		boolean,
 
 		/** Row -> record. A NULL column is left OFF rather than emitted as null, so an unmeasured
 		 * field reads as absent instead of a wall of nulls. */
-		fromRow(row: Row): DailyRow<N, T> {
-			const record = { logical_date: String(row.logical_date) } as DailyRow<N, T>;
+		fromRow(row: Row): DailyRow<N, T, B> {
+			const record = { logical_date: String(row.logical_date) } as DailyRow<N, T, B>;
 			for (const col of numeric) {
 				const value = numOrNull(row[col]);
 				if (value !== undefined) (record as Record<string, unknown>)[col] = value;
@@ -53,6 +58,10 @@ export function dailyRecord<N extends string, T extends string>(
 			for (const col of text) {
 				const value = strOrNull(row[col]);
 				if (value !== undefined) (record as Record<string, unknown>)[col] = value;
+			}
+			for (const col of boolean) {
+				const value = numOrNull(row[col]);
+				if (value !== undefined) (record as Record<string, unknown>)[col] = value !== 0;
 			}
 			return record;
 		},
@@ -63,6 +72,7 @@ export function dailyRecord<N extends string, T extends string>(
 				{ name: "logical_date", type: "TEXT", note: "YYYY-MM-DD; the primary key" },
 				...numeric.map((name): ColumnDoc => ({ name, type: "REAL" })),
 				...text.map((name): ColumnDoc => ({ name, type: "TEXT" })),
+				...boolean.map((name): ColumnDoc => ({ name, type: "INTEGER", note: "0/1" })),
 			];
 		},
 
@@ -86,24 +96,35 @@ export function dailyRecord<N extends string, T extends string>(
 		 * Set `values` for one date. `onInsert` supplies columns needed only to satisfy NOT NULL
 		 * when the row does not exist yet; they are deliberately absent from the UPDATE clause, so
 		 * an existing row keeps whatever another writer put there.
+		 *
+		 * Returned as a statement rather than run, so a caller with child rows can batch it ahead
+		 * of them — D1 enforces child foreign keys, so the parent must land first.
 		 */
+		upsertStatement(
+			db: D1Database,
+			date: string,
+			values: Record<string, unknown>,
+			onInsert: Record<string, unknown> = {},
+		): D1PreparedStatement {
+			const owned = Object.keys(values);
+			const all = ["logical_date", ...owned, ...Object.keys(onInsert)];
+			const placeholders = all.map(() => "?").join(", ");
+			const assignments = owned.map((c) => `${c} = excluded.${c}`).join(", ");
+			return db
+				.prepare(
+					`INSERT INTO ${table} (${all.join(", ")}) VALUES (${placeholders}) ` +
+						`ON CONFLICT(logical_date) DO UPDATE SET ${assignments}`,
+				)
+				.bind(date, ...owned.map((c) => values[c]), ...Object.values(onInsert));
+		},
+
 		async upsert(
 			db: D1Database,
 			date: string,
 			values: Record<string, unknown>,
 			onInsert: Record<string, unknown> = {},
 		): Promise<void> {
-			const owned = Object.keys(values);
-			const all = ["logical_date", ...owned, ...Object.keys(onInsert)];
-			const placeholders = all.map(() => "?").join(", ");
-			const assignments = owned.map((c) => `${c} = excluded.${c}`).join(", ");
-			await db
-				.prepare(
-					`INSERT INTO ${table} (${all.join(", ")}) VALUES (${placeholders}) ` +
-						`ON CONFLICT(logical_date) DO UPDATE SET ${assignments}`,
-				)
-				.bind(date, ...owned.map((c) => values[c]), ...Object.values(onInsert))
-				.run();
+			await this.upsertStatement(db, date, values, onInsert).run();
 		},
 
 		/**

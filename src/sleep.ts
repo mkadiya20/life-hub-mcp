@@ -7,9 +7,10 @@
 import { z } from "zod";
 import type { ClearOutcome, DailyRow } from "@/daily-record";
 import { dailyRecord } from "@/daily-record";
-import { melatoninNight } from "@/logical-date";
 import type { Row, TableSchema } from "@/rows";
-import { dateSchema, inputTextSchema } from "@/schema";
+import type { SleepDiary } from "@/sleep-diary";
+import { readDiaries } from "@/sleep-diary";
+import { inputTextSchema, sleepNightDateSchema } from "@/schema";
 
 // The columns worth reading back. `garmin_calendar_date`, the `*_gmt` timestamps, `logged_at`
 // and `source` are provenance rather than analysis inputs; `deep_pct`/`rem_pct`/`light_pct` are
@@ -109,7 +110,7 @@ export function sleepWindowWarnings(startDate: string, endDate: string): string[
 export type SleepNight = DailyRow<
 	(typeof NUMERIC_COLUMNS)[number],
 	(typeof TEXT_COLUMNS)[number]
-> & { configured_sleep_window: string };
+> & { configured_sleep_window: string; diary?: SleepDiary };
 
 /**
  * Row -> night. A NULL column is left OFF the object rather than emitted as null, so a night
@@ -121,13 +122,37 @@ export function sleepNightFromRow(row: Row): SleepNight {
 }
 
 /** Nights whose logical (wake) date is in [startDate, endDate] inclusive, oldest first. */
+/**
+ * Nights in [startDate, endDate] inclusive, oldest first, each with its diary where one exists.
+ *
+ * The union matters: a night sleep was never achieved has NO `sleep` row, and that is precisely
+ * the night the diary's `attempted` records. Driving this off the `sleep` table alone would hide
+ * exactly the nights worth looking at.
+ */
 export async function getSleepSummary(
 	db: D1Database,
 	startDate: string,
 	endDate: string,
 ): Promise<SleepNight[]> {
-	const rows = await sleepRecord.readRange(db, startDate, endDate);
-	return rows.map(sleepNightFromRow);
+	const [rows, diaries] = await Promise.all([
+		sleepRecord.readRange(db, startDate, endDate),
+		readDiaries(db, startDate, endDate),
+	]);
+
+	const nights = new Map<string, SleepNight>();
+	for (const row of rows) {
+		const night = sleepNightFromRow(row);
+		nights.set(night.logical_date, night);
+	}
+	for (const [date, diary] of diaries) {
+		const night = nights.get(date) ?? {
+			logical_date: date,
+			configured_sleep_window: sleepWindowFor(date),
+		};
+		nights.set(date, { ...night, diary });
+	}
+
+	return [...nights.values()].sort((a, b) => a.logical_date.localeCompare(b.logical_date));
 }
 
 // Ceiling for a melatonin dose. Real doses run ~0.5–10mg, so this rejects a mistyped entry
@@ -135,10 +160,7 @@ export async function getSleepSummary(
 export const MAX_MELATONIN_MG = 20;
 
 /** A melatonin night: a wake date no later than the night now beginning. */
-export const melatoninDateSchema = dateSchema.refine(
-	(d) => d <= melatoninNight(),
-	"date cannot be after the night now beginning — a dose cannot be taken for a future night",
-);
+export const melatoninDateSchema = sleepNightDateSchema;
 
 export const logMelatoninInput = {
 	dose_mg: z

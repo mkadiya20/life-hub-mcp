@@ -7,7 +7,7 @@ import { type MockSection, mockStats, type TcfMockEntry } from "@/adapters/tcf-m
 import { GitHubHandler } from "@/auth/github-handler";
 import type { Props } from "@/auth/oauth-utils";
 import { createEntry, type Entry } from "@/entry";
-import { melatoninNight } from "@/logical-date";
+import { lastCompletedNight, melatoninNight } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema } from "@/schema";
 import {
@@ -17,6 +17,7 @@ import {
 	logMelatoninInput,
 	sleepWindowWarnings,
 } from "@/sleep";
+import { logSleepDiary, logSleepDiaryInput } from "@/sleep-diary";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
 
 const json = (data: unknown) => ({
@@ -185,7 +186,10 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"measurement is unavailable — neither is a zero. Each night carries the " +
 					"`configured_sleep_window` it was measured under; if `warnings` is present the range " +
 					"spans a change to that window, and nights on either side are not directly " +
-					"comparable, so compare within a window rather than averaging across the change.",
+					"comparable, so compare within a window rather than averaging across the change. A night may " +
+					"also carry a `diary`: the behavioural record the watch cannot see. A night present with " +
+					"a diary but no watch fields is a night sleep was attempted and never achieved — that is " +
+					"data, not a gap.",
 				inputSchema: {
 					start_date: dateSchema,
 					end_date: dateSchema,
@@ -243,6 +247,29 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			async ({ date }) => {
 				const outcome = await clearMelatonin(this.db, date);
 				return json({ logical_date: date, outcome });
+			},
+		);
+
+		this.server.registerTool(
+			"log_sleep_diary",
+			{
+				description:
+					"Record what actually happened around a night's sleep — the behavioural side the " +
+					"watch cannot observe. `attempted` is the only required field and the most important " +
+					"one: it separates a night spent awake by choice from a night sleep was tried and " +
+					"failed, which Garmin records identically (as nothing at all). Log it even when you " +
+					"know nothing else; a partial diary beats none. Calling again for the same night " +
+					"updates only the fields you name and leaves the rest, so the entry can be filled in " +
+					"across the day. `date` is the night's WAKE date — the morning it ended — and defaults " +
+					"to the night that just ended; pass it explicitly when logging right after waking " +
+					"before 6am. Timestamps need their UTC offset (2026-08-10T23:47:00-04:00), because a " +
+					"night crosses midnight.",
+				inputSchema: logSleepDiaryInput,
+			},
+			async ({ date, ...write }) => {
+				const day = date ?? lastCompletedNight();
+				await logSleepDiary(this.db, day, write);
+				return json({ logical_date: day, ...write });
 			},
 		);
 	}

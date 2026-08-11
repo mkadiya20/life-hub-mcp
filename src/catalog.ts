@@ -9,6 +9,7 @@
 import type { TableSchema } from "@/rows";
 import { registry } from "@/registry";
 import { sleepSchema } from "@/sleep";
+import { sleepDiarySchema } from "@/sleep-diary";
 
 export interface CatalogEntry {
 	kind: "event" | "daily";
@@ -18,4 +19,5 @@ export interface CatalogEntry {
 export const catalog: CatalogEntry[] = [
 	...Object.values(registry).map((a): CatalogEntry => ({ kind: "event", schema: a.schema })),
 	{ kind: "daily", schema: sleepSchema },
+	{ kind: "daily", schema: sleepDiarySchema },
 ];

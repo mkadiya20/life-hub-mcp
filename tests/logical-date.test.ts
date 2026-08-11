@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { logicalDate, logicalTimeStamp, melatoninNight } from "@/logical-date";
+import { lastCompletedNight, logicalDate, logicalTimeStamp, melatoninNight } from "@/logical-date";
 
 // Toronto wall-clock times, written with the offset in effect on that date: -04:00 EDT,
 // -05:00 EST. DST in 2026 runs 03-08 to 11-01.
@@ -67,5 +67,29 @@ describe("logicalTimeStamp", () => {
 		const instant = at("2026-07-28T00:30:00-04:00");
 		expect(logicalTimeStamp(instant)).toBe("003000");
 		expect(logicalDate(instant)).toBe("2026-07-27");
+	});
+});
+
+describe("lastCompletedNight — the night a diary describes by default", () => {
+	// Returns logicalDate() deliberately: the 6am day you are in began at the wake date of the
+	// night before it, so the two name the same night. These pin that, not the implementation.
+	it("names this morning's night once the day is under way", () => {
+		expect(lastCompletedNight(at("2026-08-11T09:00:00-04:00"))).toBe("2026-08-11");
+	});
+
+	it("still names it late that evening", () => {
+		expect(lastCompletedNight(at("2026-08-11T23:00:00-04:00"))).toBe("2026-08-11");
+	});
+
+	it("names yesterday's night while still awake after midnight", () => {
+		// 2am and not yet asleep: the most recent completed night ended yesterday morning.
+		expect(lastCompletedNight(at("2026-08-11T02:00:00-04:00"))).toBe("2026-08-10");
+	});
+
+	it("is NOT the night melatonin would be logged against", () => {
+		// melatoninNight looks forward to the night beginning; this looks back at the one that
+		// ended. Conflating them is the #7 bug in either direction.
+		const evening = at("2026-08-11T23:00:00-04:00");
+		expect(lastCompletedNight(evening)).not.toBe(melatoninNight(evening));
 	});
 });

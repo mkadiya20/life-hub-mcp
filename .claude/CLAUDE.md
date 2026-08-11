@@ -40,7 +40,7 @@ records) and both appear in `src/catalog.ts`, which is the one list of what Life
 Dispatch stays split, because only events have a ULID to dispatch on.
 
 Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_misses`/
-`mock_task_weaknesses`, `sleep`.
+`mock_task_weaknesses`, `sleep`, `sleep_diary`/`sleep_diary_intervals`.
 
 - Entries carry a ULID `id` (stable identifier) and a `logical_date` (what dashboards group on).
 - **`sleep` is a daily record, not an adapter.** Its access lives in `src/sleep.ts` on top of
@@ -83,7 +83,8 @@ Writes are typed per entry type; reads are generic.
 | `log_melatonin` / `clear_melatonin` | write and clear ONLY the `sleep.melatonin_*` columns (see two-writer rule) |
 | `get_entries` | generic, date-range, optional type filter |
 | `get_daily_totals` | nutrition rollups |
-| `get_sleep_summary` | nightly sleep rows, wake-dated; NULL columns omitted, never zeroed |
+| `get_sleep_summary` | nightly sleep rows + diary, wake-dated; unions both tables so diary-only nights appear |
+| `log_sleep_diary` | wake-dated behavioural record; `attempted` required, everything else accretes |
 | `get_mock_stats` | |
 | `delete_entry` | generic, by ULID — adapter-registry types only, so never sleep |
 
@@ -119,7 +120,13 @@ row it writes, so NULL there means the row exists solely because a dose was logg
 Related: a night with no main sleep block writes **no row** — never a zero-filled one. Genuinely
 absent fields are `NULL`, never `0`.
 
-**3. Garmin's configured sleep window is a measurement input, and it changes.**
+**3. A night with no `sleep` row is not the same as a night with no data.** Garmin writes no row
+when it detects no main sleep block, so "never fell asleep" and "watch not worn" look identical
+to it. `sleep_diary.attempted` is the only thing that separates them, which is why
+`get_sleep_summary` unions both tables instead of driving off `sleep` — otherwise the nights
+worth looking at are the ones that disappear.
+
+**4. Garmin's configured sleep window is a measurement input, and it changes.**
 
 The watch's normal-sleep window feeds Garmin's detection prior, so nights measured under
 different windows are not directly comparable. It is not recoverable from the payload, so changes

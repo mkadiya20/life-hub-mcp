@@ -314,3 +314,59 @@ describe("log_melatonin input validation", () => {
 		expect(logMelatoninInput.input_text.safeParse("3mg gummy before bed").success).toBe(true);
 	});
 });
+
+/** Dispatches by table so the three reads getSleepSummary makes can resolve in any order. */
+function fakeDbByTable(rows: { sleep?: Row[]; sleep_diary?: Row[]; intervals?: Row[] }) {
+	const db = {
+		prepare(sql: string) {
+			const results = sql.includes("sleep_diary_intervals")
+				? (rows.intervals ?? [])
+				: sql.includes("FROM sleep_diary")
+					? (rows.sleep_diary ?? [])
+					: (rows.sleep ?? []);
+			return { bind: () => ({ all: () => Promise.resolve({ results }) }) };
+		},
+	};
+	return db as unknown as D1Database;
+}
+
+describe("get_sleep_summary merges the diary", () => {
+	it("attaches a diary to the night it belongs to", async () => {
+		const db = fakeDbByTable({
+			sleep: [{ logical_date: "2026-08-11", sleep_score: 74 }],
+			sleep_diary: [{ logical_date: "2026-08-11", attempted: 1 }],
+		});
+		const [night] = await getSleepSummary(db, "2026-08-11", "2026-08-11");
+		expect(night.sleep_score).toBe(74);
+		expect(night.diary?.attempted).toBe(true);
+	});
+
+	it("surfaces a night that has a diary but no watch data", async () => {
+		// The whole point of `attempted`: a night sleep was never achieved writes no sleep row,
+		// so driving this off the sleep table alone would hide exactly the useful nights.
+		const db = fakeDbByTable({
+			sleep: [],
+			sleep_diary: [{ logical_date: "2026-08-11", attempted: 0 }],
+		});
+		const nights = await getSleepSummary(db, "2026-08-11", "2026-08-11");
+		expect(nights).toHaveLength(1);
+		expect(nights[0].diary?.attempted).toBe(false);
+		expect(nights[0].sleep_score).toBeUndefined();
+		expect(nights[0].configured_sleep_window).toBe("03:00-11:00");
+	});
+
+	it("leaves a night without a diary unchanged", async () => {
+		const db = fakeDbByTable({ sleep: [{ logical_date: "2026-08-11", sleep_score: 74 }] });
+		const [night] = await getSleepSummary(db, "2026-08-11", "2026-08-11");
+		expect(night).not.toHaveProperty("diary");
+	});
+
+	it("returns merged nights oldest first", async () => {
+		const db = fakeDbByTable({
+			sleep: [{ logical_date: "2026-08-11" }],
+			sleep_diary: [{ logical_date: "2026-08-09", attempted: 1 }],
+		});
+		const nights = await getSleepSummary(db, "2026-08-09", "2026-08-11");
+		expect(nights.map((n) => n.logical_date)).toEqual(["2026-08-09", "2026-08-11"]);
+	});
+});

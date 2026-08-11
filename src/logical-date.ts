@@ -89,6 +89,22 @@ export function melatoninNight(instant: Date = new Date()): string {
 }
 
 /**
+ * Wake date of the night that most recently ended — the default night a sleep diary describes.
+ *
+ * This returns `logicalDate()` and that is deliberate, not the 6am rule leaking into wake-dated
+ * data. The two coincide: the 6am day you are currently in began at the wake date of the night
+ * before it. At 9am, 11pm and 2am alike, `logicalDate()` names the night that just finished.
+ *
+ * The exception is waking BEFORE 6am, where "still awake from yesterday" and "woke early" want
+ * different answers and nothing in the clock distinguishes them. Recorded sleep onset runs
+ * 02:00–05:00, so that window is almost always the former. Pass an explicit date when logging
+ * straight after an early wake.
+ */
+export function lastCompletedNight(instant: Date = new Date()): string {
+	return logicalDate(instant);
+}
+
+/**
  * HHMMSS in Toronto wall-clock time — the real logging time, NOT shifted by the 6am rule.
  * A 12:30am log keeps "003000" even though its logical date is the previous day.
  */
