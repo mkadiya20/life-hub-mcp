@@ -3,6 +3,7 @@ import { nutritionAdapter } from "@/adapters/nutrition";
 import { tcfMockAdapter } from "@/adapters/tcf-mock";
 import type { AnyAdapter } from "@/registry";
 import { registry } from "@/registry";
+import { ENVELOPE_COLUMNS } from "@/rows";
 
 const ID = "01J0000000000000000000000";
 
@@ -73,6 +74,22 @@ describe("child table declarations", () => {
 			for (const { table } of a.childTables) {
 				expect(typeof table).toBe("string");
 				expect(table.length).toBeGreaterThan(0);
+			}
+		}
+	});
+
+	it("documents no header column the adapter does not write", () => {
+		// The meals schema kept documenting calories/protein_g after they stopped being columns.
+		// Deriving the docs from the same place the row is built is what stops that recurring.
+		const envelopeNames = new Set(ENVELOPE_COLUMNS.map((c) => c.name));
+		for (const c of withChildren) {
+			const written = new Set(Object.keys(c.adapter.toRows(c.entry).header));
+			for (const col of c.adapter.schema.columns) {
+				if (envelopeNames.has(col.name)) continue;
+				expect(
+					written.has(col.name),
+					`${c.adapter.table}.${col.name} is documented but never written`,
+				).toBe(true);
 			}
 		}
 	});

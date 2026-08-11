@@ -3,8 +3,8 @@
  * `run_analysis` tool embeds in its description. Driven by each adapter's `schema`, so it can't
  * drift from stored columns. The tool itself isn't built yet; this is the source it will consume.
  */
+import { catalog } from "@/catalog";
 import type { TableSchema } from "@/rows";
-import { registry } from "@/registry";
 
 function renderColumns(table: TableSchema, indent: string): string[] {
 	const lines = [`${indent}${table.table} — ${table.purpose}`];
@@ -22,7 +22,7 @@ function renderColumns(table: TableSchema, indent: string): string[] {
 
 /** Full schema doc across every log type: correlation note, tables + columns, example queries. */
 export function renderSchemaDoc(): string {
-	const schemas = Object.values(registry).map((a) => a.schema);
+	const schemas = catalog.map((e) => e.schema);
 
 	const tableBlocks = schemas.flatMap((s) => renderColumns(s, "")).join("\n");
 
@@ -32,9 +32,11 @@ export function renderSchemaDoc(): string {
 		.join("\n\n");
 
 	return [
-		"SQLite (Cloudflare D1). One table per log type; they correlate by sharing the",
-		"`logical_date` column (a 6am-Toronto day) — JOIN or filter on it to align logs.",
-		"There are no enforced foreign keys between log types. Read-only: SELECT statements only.",
+		"SQLite (Cloudflare D1). Tables correlate by sharing the `logical_date` column — JOIN or",
+		"filter on it to align them. Two rules produce that column and they are NOT the same: log",
+		"tables use a 6am-Toronto day, `sleep` uses the WAKE date of the night. No foreign keys",
+		"run between tables of different types; a type's own child tables do have enforced ones.",
+		"Read-only: SELECT statements only.",
 		"",
 		"TABLES:",
 		tableBlocks,

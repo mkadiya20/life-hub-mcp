@@ -5,8 +5,10 @@
  * schemas live here rather than in index.ts, the way each adapter owns its own.
  */
 import { z } from "zod";
+import type { ClearOutcome, DailyRow } from "@/daily-record";
+import { dailyRecord } from "@/daily-record";
 import { melatoninNight } from "@/logical-date";
-import { numOrNull, type Row, strOrNull } from "@/rows";
+import type { Row, TableSchema } from "@/rows";
 import { dateSchema, inputTextSchema } from "@/schema";
 
 // The columns worth reading back. `garmin_calendar_date`, the `*_gmt` timestamps, `logged_at`
@@ -48,8 +50,7 @@ const TEXT_COLUMNS = [
 	"melatonin_input_text",
 ] as const;
 
-type NumericColumn = (typeof NUMERIC_COLUMNS)[number];
-type TextColumn = (typeof TEXT_COLUMNS)[number];
+const sleepRecord = dailyRecord("sleep", NUMERIC_COLUMNS, TEXT_COLUMNS);
 
 /**
  * Garmin's configured normal-sleep window feeds its detection prior, so nights measured under
@@ -105,32 +106,18 @@ export function sleepWindowWarnings(startDate: string, endDate: string): string[
  * One night. Every column is optional — see `sleepNightFromRow`. `configured_sleep_window` is
  * derived from the date rather than stored, so it is always present.
  */
-export type SleepNight = { logical_date: string; configured_sleep_window: string } & Partial<
-	Record<NumericColumn, number>
-> &
-	Partial<Record<TextColumn, string>>;
+export type SleepNight = DailyRow<
+	(typeof NUMERIC_COLUMNS)[number],
+	(typeof TEXT_COLUMNS)[number]
+> & { configured_sleep_window: string };
 
 /**
  * Row -> night. A NULL column is left OFF the object rather than emitted as null, so a night
  * the watch missed reads as an absent measurement instead of a wall of nulls.
  */
 export function sleepNightFromRow(row: Row): SleepNight {
-	const logicalDate = String(row.logical_date);
-	const night: SleepNight = {
-		logical_date: logicalDate,
-		configured_sleep_window: sleepWindowFor(logicalDate),
-	};
-
-	for (const col of NUMERIC_COLUMNS) {
-		const value = numOrNull(row[col]);
-		if (value !== undefined) night[col] = value;
-	}
-	for (const col of TEXT_COLUMNS) {
-		const value = strOrNull(row[col]);
-		if (value !== undefined) night[col] = value;
-	}
-
-	return night;
+	const night = sleepRecord.fromRow(row);
+	return { ...night, configured_sleep_window: sleepWindowFor(night.logical_date) };
 }
 
 /** Nights whose logical (wake) date is in [startDate, endDate] inclusive, oldest first. */
@@ -139,18 +126,8 @@ export async function getSleepSummary(
 	startDate: string,
 	endDate: string,
 ): Promise<SleepNight[]> {
-	// An inverted range matches no rows, which is indistinguishable from a genuinely empty
-	// stretch. Reject it so a transposed argument is a visible error, not an empty answer.
-	if (startDate > endDate) {
-		throw new Error(`start_date (${startDate}) is after end_date (${endDate})`);
-	}
-	const { results } = await db
-		.prepare(
-			"SELECT * FROM sleep WHERE logical_date >= ? AND logical_date <= ? ORDER BY logical_date",
-		)
-		.bind(startDate, endDate)
-		.all<Row>();
-	return results.map(sleepNightFromRow);
+	const rows = await sleepRecord.readRange(db, startDate, endDate);
+	return rows.map(sleepNightFromRow);
 }
 
 // Ceiling for a melatonin dose. Real doses run ~0.5–10mg, so this rejects a mistyped entry
@@ -178,37 +155,53 @@ export const logMelatoninInput = {
 	input_text: inputTextSchema.optional(),
 };
 
-/**
- * `cleared` — the dose is gone and the night's Garmin data is untouched.
- * `removed` — the row held nothing but the dose, so it went with it.
- * `absent` — that night had no dose to clear.
- */
-export type ClearOutcome = "cleared" | "removed" | "absent";
+/** The columns the melatonin tools own. The Garmin sync owns everything else on the table. */
+const MELATONIN_COLUMNS = ["melatonin_mg", "melatonin_input_text"] as const;
 
 /**
- * Clear a night's melatonin dose. Column-scoped: it nulls `melatonin_mg` and drops the row only
- * when nothing Garmin-sourced is in it. `sleep_end_gmt` is the test — the sync sets it on every
- * row it writes, so NULL there means the row exists only because a dose was logged against it.
- *
- * The UPDATE's `melatonin_mg IS NOT NULL` is load-bearing, not redundant: SQLite counts a
- * matched row as changed even when the value is identical, so without it every doseless night
- * would report `cleared`.
+ * Record a dose. Column-scoped: only the melatonin columns appear in the UPDATE clause, so a
+ * night the sync has already written keeps every Garmin value. `garmin_calendar_date` is a
+ * placeholder satisfying NOT NULL on a partial row; the sync overwrites it when it reaches
+ * that night.
  */
-export async function clearMelatonin(db: D1Database, date: string): Promise<ClearOutcome> {
-	const [update, remove] = await db.batch([
-		db
-			.prepare(
-				"UPDATE sleep SET melatonin_mg = NULL, melatonin_input_text = NULL " +
-					"WHERE logical_date = ? AND melatonin_mg IS NOT NULL",
-			)
-			.bind(date),
-		db
-			.prepare(
-				"DELETE FROM sleep WHERE logical_date = ? AND melatonin_mg IS NULL AND sleep_end_gmt IS NULL",
-			)
-			.bind(date),
-	]);
-
-	if ((update?.meta.changes ?? 0) === 0) return "absent";
-	return (remove?.meta.changes ?? 0) > 0 ? "removed" : "cleared";
+export async function logMelatonin(
+	db: D1Database,
+	date: string,
+	dose_mg: number,
+	input_text?: string,
+): Promise<void> {
+	await sleepRecord.upsert(
+		db,
+		date,
+		{ melatonin_mg: dose_mg, melatonin_input_text: input_text ?? null },
+		{ garmin_calendar_date: date, logged_at: new Date().toISOString(), source: "claude" },
+	);
 }
+
+/**
+ * Clear a night's dose and its audit text, dropping the row only when nothing Garmin-sourced is
+ * in it. `sleep_end_gmt` is the test — the sync sets it on every row it writes, so NULL there
+ * means the row exists only because a dose was logged against it.
+ */
+export function clearMelatonin(db: D1Database, date: string): Promise<ClearOutcome> {
+	return sleepRecord.clear(db, date, {
+		columns: MELATONIN_COLUMNS,
+		presentColumn: "melatonin_mg",
+		orphanWhen: "sleep_end_gmt IS NULL",
+	});
+}
+
+export type { ClearOutcome };
+
+export const sleepSchema: TableSchema = {
+	table: "sleep",
+	purpose:
+		"one row per night, keyed on the WAKE date — not the 6am-Toronto rule the log tables use",
+	columns: sleepRecord.schemaColumns(),
+	examples: [
+		{
+			question: "sleep score against melatonin dose, only nights with a dose",
+			sql: "SELECT logical_date, melatonin_mg, sleep_score, total_sleep_s FROM sleep WHERE melatonin_mg IS NOT NULL ORDER BY logical_date",
+		},
+	],
+};

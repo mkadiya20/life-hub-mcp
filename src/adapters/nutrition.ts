@@ -37,9 +37,12 @@ export interface NutritionItem {
 // Header columns only. `items` lives in meal_items and the four macro totals are derived from
 // them on read, so neither is a column and neither belongs in the spec.
 const headerFields = {
-	meal: field(mealSchema.optional()),
-	confidence: field(confidenceSchema),
-	input_text: field(inputTextSchema, { editable: false }),
+	meal: field(mealSchema.optional(), { note: "breakfast|lunch|dinner|snack; nullable" }),
+	confidence: field(confidenceSchema, { note: "LLM estimate quality: low|medium|high" }),
+	input_text: field(inputTextSchema, {
+		editable: false,
+		note: "user's original message, verbatim",
+	}),
 };
 const spec = fieldSpec(headerFields);
 
@@ -240,17 +243,9 @@ const editDescription =
 
 const schema: TableSchema = {
 	table: "meals",
-	purpose: "one row per logged meal; entry-level macro totals live here",
-	columns: [
-		...ENVELOPE_COLUMNS,
-		{ name: "meal", type: "TEXT", note: "nullable" },
-		{ name: "confidence", type: "TEXT", note: "LLM estimate quality" },
-		{ name: "input_text", type: "TEXT", note: "user's original message, verbatim" },
-		{ name: "calories", type: "REAL", note: "entry total = Σ(meal_items.calories × qty)" },
-		{ name: "protein_g", type: "REAL", note: "entry total = Σ(protein_g × qty)" },
-		{ name: "carbs_g", type: "REAL", note: "entry total; NULL if no item reported carbs" },
-		{ name: "fat_g", type: "REAL", note: "entry total; NULL if no item reported fat" },
-	],
+	purpose:
+		"one row per logged meal. Macro totals are NOT stored here — sum meal_items.<macro> * qty",
+	columns: [...ENVELOPE_COLUMNS, ...spec.schemaColumns()],
 	enums: {
 		meal: ["breakfast", "lunch", "dinner", "snack"],
 		confidence: ["low", "medium", "high"],

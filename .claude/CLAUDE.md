@@ -27,18 +27,26 @@ the D1 database:
 
 ## Storage model
 
-**D1 is the source of truth.** Header table + child tables per entry type, dispatched through
-the adapter registry (`src/registry.ts`). Adding a type = one adapter file + one registry row.
+**D1 is the source of truth**, and it holds two shapes:
+
+- **Events** — many per day, ULID identity, header + child tables, dispatched through the adapter
+  registry (`src/registry.ts`). Adding one = an adapter file + a registry row.
+- **Daily records** — at most one row per `logical_date`, which IS the identity, accreted over
+  time. Built on `src/daily-record.ts`, which supplies column-scoped upsert-by-date, range reads
+  and NULL-dropping. `sleep` is the current one.
+
+Both describe their fields the same way (`src/fields.ts` for events, the column lists for daily
+records) and both appear in `src/catalog.ts`, which is the one list of what Life Hub stores.
+Dispatch stays split, because only events have a ULID to dispatch on.
 
 Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_misses`/
 `mock_task_weaknesses`, `sleep`.
 
 - Entries carry a ULID `id` (stable identifier) and a `logical_date` (what dashboards group on).
-- **`sleep` is outside the registry.** Its primary key is `logical_date`, it has no ULID or
-  envelope, and it is written externally — none of the `Adapter<>` contract fits. Its access
-  lives in `src/sleep.ts`, a peer of `src/store.ts`, NOT in `src/adapters/`. Registering it
-  would silently wire it into `get_entries` and `delete_entry`, which dispatch over the whole
-  registry, and a generic delete of a sleep row would break the two-writer rule below.
+- **`sleep` is a daily record, not an adapter.** Its access lives in `src/sleep.ts` on top of
+  `src/daily-record.ts`, NOT in `src/adapters/`. Putting it in the event registry would wire it
+  into `get_entries` and `delete_entry`, and a generic delete of a sleep row would break the
+  two-writer rule below.
 - **Totals are always DERIVED at read time, never stored as mutable aggregates.** This holds
   per entry as well as per day: a meal's macros are summed from `meal_items` on read, not kept
   on the header. A stored copy is what let the items drift out of agreement with their header

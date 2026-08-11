@@ -10,7 +10,13 @@ import { createEntry, type Entry } from "@/entry";
 import { melatoninNight } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema } from "@/schema";
-import { clearMelatonin, getSleepSummary, logMelatoninInput, sleepWindowWarnings } from "@/sleep";
+import {
+	clearMelatonin,
+	getSleepSummary,
+	logMelatonin,
+	logMelatoninInput,
+	sleepWindowWarnings,
+} from "@/sleep";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
 
 const json = (data: unknown) => ({
@@ -209,18 +215,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			},
 			async ({ dose_mg, date, input_text }) => {
 				const day = date ?? melatoninNight();
-				// Column-scoped: writes only the melatonin_* columns. garmin_calendar_date is a
-				// placeholder on a partial row (both NOT NULL); the nightly sync overwrites it.
-				await this.db
-					.prepare(
-						"INSERT INTO sleep " +
-							"(logical_date, melatonin_mg, melatonin_input_text, garmin_calendar_date, logged_at, source) " +
-							"VALUES (?, ?, ?, ?, ?, 'claude') " +
-							"ON CONFLICT(logical_date) DO UPDATE SET melatonin_mg = excluded.melatonin_mg, " +
-							"melatonin_input_text = excluded.melatonin_input_text",
-					)
-					.bind(day, dose_mg, input_text ?? null, day, new Date().toISOString())
-					.run();
+				await logMelatonin(this.db, day, dose_mg, input_text);
 				return json({ logical_date: day, melatonin_mg: dose_mg });
 			},
 		);

@@ -1,0 +1,137 @@
+/**
+ * Daily records: tables keyed on `logical_date` with at most one row per date, accreted over
+ * time rather than inserted once. The other shape Life Hub stores — see `src/registry.ts` for
+ * events, which carry a ULID and allow many rows per date.
+ *
+ * Writes are column-scoped by construction: an upsert names only the columns it owns, so a
+ * table with more than one writer (see `sleep`, written by both the Garmin sync and the
+ * melatonin tools) cannot clobber another writer's columns.
+ */
+import type { ColumnDoc, Row } from "@/rows";
+import { numOrNull, strOrNull } from "@/rows";
+
+/** One row. Every column is optional — absent means unmeasured, never zero. */
+export type DailyRow<N extends string, T extends string> = { logical_date: string } & Partial<
+	Record<N, number>
+> &
+	Partial<Record<T, string>>;
+
+export interface ClearSpec {
+	/** Columns to null. All of them must belong to the caller's writer. */
+	columns: readonly string[];
+	/** Non-NULL here means there was something to clear; drives the `absent` outcome. */
+	presentColumn: string;
+	/** SQL predicate that is true when nothing outside the caller's columns remains. */
+	orphanWhen: string;
+}
+
+/**
+ * `cleared` — the columns are nulled and the rest of the row is untouched.
+ * `removed` — the row held nothing else, so it went too.
+ * `absent` — there was nothing to clear.
+ */
+export type ClearOutcome = "cleared" | "removed" | "absent";
+
+export function dailyRecord<N extends string, T extends string>(
+	table: string,
+	numeric: readonly N[],
+	text: readonly T[],
+) {
+	return {
+		table,
+		numeric,
+		text,
+
+		/** Row -> record. A NULL column is left OFF rather than emitted as null, so an unmeasured
+		 * field reads as absent instead of a wall of nulls. */
+		fromRow(row: Row): DailyRow<N, T> {
+			const record = { logical_date: String(row.logical_date) } as DailyRow<N, T>;
+			for (const col of numeric) {
+				const value = numOrNull(row[col]);
+				if (value !== undefined) (record as Record<string, unknown>)[col] = value;
+			}
+			for (const col of text) {
+				const value = strOrNull(row[col]);
+				if (value !== undefined) (record as Record<string, unknown>)[col] = value;
+			}
+			return record;
+		},
+
+		/** Column docs for the schema doc, derived from the declared columns. */
+		schemaColumns(): ColumnDoc[] {
+			return [
+				{ name: "logical_date", type: "TEXT", note: "YYYY-MM-DD; the primary key" },
+				...numeric.map((name): ColumnDoc => ({ name, type: "REAL" })),
+				...text.map((name): ColumnDoc => ({ name, type: "TEXT" })),
+			];
+		},
+
+		/** Rows whose logical date is in [startDate, endDate] inclusive, oldest first. */
+		async readRange(db: D1Database, startDate: string, endDate: string): Promise<Row[]> {
+			// An inverted range matches no rows, which is indistinguishable from a genuinely empty
+			// stretch. Reject it so a transposed argument is a visible error, not an empty answer.
+			if (startDate > endDate) {
+				throw new Error(`start_date (${startDate}) is after end_date (${endDate})`);
+			}
+			const { results } = await db
+				.prepare(
+					`SELECT * FROM ${table} WHERE logical_date >= ? AND logical_date <= ? ORDER BY logical_date`,
+				)
+				.bind(startDate, endDate)
+				.all<Row>();
+			return results;
+		},
+
+		/**
+		 * Set `values` for one date. `onInsert` supplies columns needed only to satisfy NOT NULL
+		 * when the row does not exist yet; they are deliberately absent from the UPDATE clause, so
+		 * an existing row keeps whatever another writer put there.
+		 */
+		async upsert(
+			db: D1Database,
+			date: string,
+			values: Record<string, unknown>,
+			onInsert: Record<string, unknown> = {},
+		): Promise<void> {
+			const owned = Object.keys(values);
+			const all = ["logical_date", ...owned, ...Object.keys(onInsert)];
+			const placeholders = all.map(() => "?").join(", ");
+			const assignments = owned.map((c) => `${c} = excluded.${c}`).join(", ");
+			await db
+				.prepare(
+					`INSERT INTO ${table} (${all.join(", ")}) VALUES (${placeholders}) ` +
+						`ON CONFLICT(logical_date) DO UPDATE SET ${assignments}`,
+				)
+				.bind(date, ...owned.map((c) => values[c]), ...Object.values(onInsert))
+				.run();
+		},
+
+		/**
+		 * Null the caller's columns for one date, and drop the row if nothing else was in it.
+		 *
+		 * The UPDATE's `presentColumn IS NOT NULL` guard is load-bearing, not redundant: SQLite
+		 * counts a matched row as changed even when the value is identical, so without it a date
+		 * that never had a value would report `cleared`.
+		 */
+		async clear(db: D1Database, date: string, spec: ClearSpec): Promise<ClearOutcome> {
+			const nulls = spec.columns.map((c) => `${c} = NULL`).join(", ");
+			const [update, remove] = await db.batch([
+				db
+					.prepare(
+						`UPDATE ${table} SET ${nulls} ` +
+							`WHERE logical_date = ? AND ${spec.presentColumn} IS NOT NULL`,
+					)
+					.bind(date),
+				db
+					.prepare(
+						`DELETE FROM ${table} WHERE logical_date = ? ` +
+							`AND ${spec.presentColumn} IS NULL AND ${spec.orphanWhen}`,
+					)
+					.bind(date),
+			]);
+
+			if ((update?.meta.changes ?? 0) === 0) return "absent";
+			return (remove?.meta.changes ?? 0) > 0 ? "removed" : "cleared";
+		},
+	};
+}

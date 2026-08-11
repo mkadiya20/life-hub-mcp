@@ -1,0 +1,21 @@
+/**
+ * Everything Life Hub stores, in one list. Two kinds, because they are genuinely different:
+ * an `event` carries a ULID and allows many rows per date; a `daily` record is keyed on
+ * `logical_date` and holds at most one.
+ *
+ * This is for describing the store — schema docs, and anything that needs to enumerate it.
+ * Dispatch stays split: `registry` for events, since only they have ULID identity.
+ */
+import type { TableSchema } from "@/rows";
+import { registry } from "@/registry";
+import { sleepSchema } from "@/sleep";
+
+export interface CatalogEntry {
+	kind: "event" | "daily";
+	schema: TableSchema;
+}
+
+export const catalog: CatalogEntry[] = [
+	...Object.values(registry).map((a): CatalogEntry => ({ kind: "event", schema: a.schema })),
+	{ kind: "daily", schema: sleepSchema },
+];
