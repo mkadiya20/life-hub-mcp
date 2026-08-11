@@ -263,13 +263,20 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"across the day. `date` is the night's WAKE date — the morning it ended — and defaults " +
 					"to the night that just ended; pass it explicitly when logging right after waking " +
 					"before 6am. Timestamps need their UTC offset (2026-08-10T23:47:00-04:00), because a " +
-					"night crosses midnight.",
+					"night crosses midnight. Log whatever the user actually said and leave the rest out; the " +
+					"fields are here to be filled in over time, not asked for. Supplying `returns_to_bed` " +
+					"or `naps` REPLACES the stored set for that night rather than appending.",
 				inputSchema: logSleepDiaryInput,
 			},
-			async ({ date, ...write }) => {
+			async ({ date, returns_to_bed, naps, ...write }) => {
 				const day = date ?? lastCompletedNight();
-				await logSleepDiary(this.db, day, write);
-				return json({ logical_date: day, ...write });
+				// The tool names the arrays for the caller; storage names them by `kind`.
+				const intervals = {
+					...(returns_to_bed && { return_to_bed: returns_to_bed }),
+					...(naps && { nap: naps }),
+				};
+				await logSleepDiary(this.db, day, write, intervals);
+				return json({ logical_date: day, ...write, returns_to_bed, naps });
 			},
 		);
 	}

@@ -11,6 +11,7 @@
 import { z } from "zod";
 import type { DailyRow } from "@/daily-record";
 import { dailyRecord } from "@/daily-record";
+import { definedOnly } from "@/fields";
 import type { Row, TableSchema } from "@/rows";
 import { inputTextSchema, sleepNightDateSchema } from "@/schema";
 
@@ -64,6 +65,12 @@ export const timestampSchema = z
 		message: "must be an ISO 8601 timestamp WITH offset, e.g. 2026-08-10T23:47:00-04:00",
 	});
 
+const intervalSchema = z.object({
+	start_at: timestampSchema,
+	end_at: timestampSchema.optional().describe("omit if still in progress or not recalled"),
+	note: z.string().min(1).optional(),
+});
+
 export const logSleepDiaryInput = {
 	date: sleepNightDateSchema
 		.optional()
@@ -77,12 +84,53 @@ export const logSleepDiaryInput = {
 			"Was sleep actually attempted? false means the night was spent awake without trying — " +
 				"the one thing the watch cannot tell from a night it simply failed to measure.",
 		),
+	got_into_bed: timestampSchema.optional().describe("When the user got into bed"),
 	attempted_sleep_at: timestampSchema
 		.optional()
 		.describe("When the attempt began (lights out), ISO 8601 with offset"),
+	could_have_stopped_at: timestampSchema
+		.optional()
+		.describe(
+			"When whatever delayed sleep could realistically have been stopped. The gap to " +
+				"attempted_sleep_at is the delay that was chosen rather than forced.",
+		),
+	delay_reason: z
+		.string()
+		.min(1)
+		.optional()
+		.describe("What delayed sleep, in the user's own words"),
+	est_onset_latency_min: z
+		.number()
+		.int()
+		.nonnegative()
+		.optional()
+		.describe("Subjective minutes from attempting sleep to falling asleep"),
+	remembered_awakenings: z.number().int().nonnegative().optional(),
+	est_awake_minutes: z
+		.number()
+		.int()
+		.nonnegative()
+		.optional()
+		.describe("Subjective total minutes awake during the night"),
+	final_wake_at: timestampSchema.optional().describe("When the user woke for the last time"),
 	out_of_bed_at: timestampSchema
 		.optional()
 		.describe("When the user finally got out of bed, ISO 8601 with offset"),
+	daytime_rating: z
+		.number()
+		.int()
+		.min(1)
+		.max(5)
+		.optional()
+		.describe("How restored the following day felt, 1 (worst) to 5 (best)"),
+	returns_to_bed: z
+		.array(intervalSchema)
+		.optional()
+		.describe("Times back in bed after getting up. Supplying this REPLACES the stored set"),
+	naps: z
+		.array(intervalSchema)
+		.optional()
+		.describe("Daytime sleeps. Supplying this REPLACES the stored set"),
 	input_text: inputTextSchema.optional(),
 };
 
@@ -92,6 +140,58 @@ const OWNED = [...NUMERIC_COLUMNS, ...TEXT_COLUMNS, ...BOOLEAN_COLUMNS] as reado
 export interface DiaryWrite {
 	attempted: boolean;
 	[field: string]: unknown;
+}
+
+/** The night's moments, in the only order they can occur. */
+const ORDERED_MOMENTS = [
+	"got_into_bed",
+	"attempted_sleep_at",
+	"final_wake_at",
+	"out_of_bed_at",
+] as const;
+
+/**
+ * Reject a record whose moments cannot have happened in that order.
+ *
+ * Checked against the MERGED record, not just the incoming fields: the diary is filled in across
+ * the day, so a call carrying only `final_wake_at` has to be judged against the
+ * `attempted_sleep_at` already stored. Validating the call alone would let two individually
+ * valid writes leave an impossible night behind.
+ *
+ * Absent values are skipped rather than assumed — a partial diary is the normal case.
+ */
+export function assertDiaryOrdering(diary: Record<string, unknown>): void {
+	const at = (field: string): number | undefined => {
+		const value = diary[field];
+		return typeof value === "string" ? Date.parse(value) : undefined;
+	};
+
+	const present: { field: string; ms: number }[] = [];
+	for (const field of ORDERED_MOMENTS) {
+		const ms = at(field);
+		if (ms !== undefined) present.push({ field, ms });
+	}
+	for (let i = 1; i < present.length; i++) {
+		if (present[i].ms < present[i - 1].ms) {
+			throw new Error(`${present[i].field} is before ${present[i - 1].field}`);
+		}
+	}
+
+	const stopped = at("could_have_stopped_at");
+	const attempted = at("attempted_sleep_at");
+	if (stopped !== undefined && attempted !== undefined && stopped > attempted) {
+		throw new Error("could_have_stopped_at is after attempted_sleep_at");
+	}
+}
+
+function assertIntervals(intervals: Partial<Record<IntervalKind, DiaryInterval[]>>): void {
+	for (const [kind, list] of Object.entries(intervals)) {
+		for (const { start_at, end_at } of list ?? []) {
+			if (end_at !== undefined && Date.parse(end_at) < Date.parse(start_at)) {
+				throw new Error(`${kind} interval ends before it starts`);
+			}
+		}
+	}
 }
 
 /**
@@ -107,6 +207,12 @@ export async function logSleepDiary(
 	write: DiaryWrite,
 	intervals?: Partial<Record<IntervalKind, DiaryInterval[]>>,
 ): Promise<void> {
+	if (intervals) assertIntervals(intervals);
+
+	// Merge over what is already stored before judging order — see assertDiaryOrdering.
+	const stored = (await readDiaries(db, date, date)).get(date);
+	assertDiaryOrdering({ ...stored, ...definedOnly(write) });
+
 	const values: Record<string, unknown> = { updated_at: new Date().toISOString() };
 	for (const field of OWNED) {
 		if (write[field] === undefined) continue;

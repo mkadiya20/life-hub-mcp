@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Row } from "@/rows";
-import { logSleepDiary, logSleepDiaryInput, readDiaries, timestampSchema } from "@/sleep-diary";
+import {
+	assertDiaryOrdering,
+	logSleepDiary,
+	logSleepDiaryInput,
+	readDiaries,
+	timestampSchema,
+} from "@/sleep-diary";
 
 interface Statement {
 	sql: string;
@@ -218,6 +224,111 @@ describe("write/read round trip", () => {
 	});
 });
 
+const T = (hhmm: string, day = "11") => `2026-08-${day}T${hhmm}:00-04:00`;
+
+describe("a night's moments must be able to have happened in that order", () => {
+	it("accepts the ordinary shape of a night", () => {
+		expect(() =>
+			assertDiaryOrdering({
+				got_into_bed: T("23:30", "10"),
+				attempted_sleep_at: T("01:15"),
+				final_wake_at: T("09:40"),
+				out_of_bed_at: T("10:05"),
+			}),
+		).not.toThrow();
+	});
+
+	it("allows equal moments — straight to sleep, straight out of bed", () => {
+		expect(() =>
+			assertDiaryOrdering({ attempted_sleep_at: T("01:15"), final_wake_at: T("01:15") }),
+		).not.toThrow();
+	});
+
+	it("skips absent moments rather than assuming them", () => {
+		// A partial diary is the normal case, not an error.
+		expect(() => assertDiaryOrdering({ out_of_bed_at: T("10:05") })).not.toThrow();
+		expect(() => assertDiaryOrdering({})).not.toThrow();
+	});
+
+	it("rejects waking before the attempt began", () => {
+		expect(() =>
+			assertDiaryOrdering({ attempted_sleep_at: T("03:00"), final_wake_at: T("02:00") }),
+		).toThrow(/final_wake_at is before attempted_sleep_at/);
+	});
+
+	it("rejects getting up before waking", () => {
+		expect(() =>
+			assertDiaryOrdering({ final_wake_at: T("09:40"), out_of_bed_at: T("09:00") }),
+		).toThrow(/out_of_bed_at is before final_wake_at/);
+	});
+
+	it("rejects attempting sleep before getting into bed", () => {
+		expect(() =>
+			assertDiaryOrdering({ got_into_bed: T("02:00"), attempted_sleep_at: T("01:00") }),
+		).toThrow(/attempted_sleep_at is before got_into_bed/);
+	});
+
+	it("rejects a stop point after the attempt it was meant to precede", () => {
+		expect(() =>
+			assertDiaryOrdering({ could_have_stopped_at: T("03:00"), attempted_sleep_at: T("01:00") }),
+		).toThrow(/could_have_stopped_at is after attempted_sleep_at/);
+	});
+
+	it("does not constrain could_have_stopped_at against got_into_bed", () => {
+		// Scrolling in bed and scrolling on the couch are both real; only the attempt bounds it.
+		expect(() =>
+			assertDiaryOrdering({ got_into_bed: T("02:00"), could_have_stopped_at: T("01:00") }),
+		).not.toThrow();
+	});
+});
+
+describe("ordering is judged against the whole record, not one call", () => {
+	it("rejects a partial write that contradicts what is already stored", async () => {
+		// The diary is filled in across the day. Validating only the incoming fields would let
+		// two individually valid calls leave an impossible night behind.
+		const { db } = fakeDb([
+			[{ logical_date: "2026-08-11", attempted: 1, attempted_sleep_at: T("03:00") }],
+			[],
+		]);
+		await expect(
+			logSleepDiary(db, "2026-08-11", { attempted: true, final_wake_at: T("02:00") }),
+		).rejects.toThrow(/final_wake_at is before attempted_sleep_at/);
+	});
+
+	it("accepts a partial write that agrees with what is stored", async () => {
+		const { db } = fakeDb([
+			[{ logical_date: "2026-08-11", attempted: 1, attempted_sleep_at: T("03:00") }],
+			[],
+		]);
+		await expect(
+			logSleepDiary(db, "2026-08-11", { attempted: true, final_wake_at: T("09:40") }),
+		).resolves.toBeUndefined();
+	});
+});
+
+describe("intervals must not end before they start", () => {
+	it("rejects a reversed interval", async () => {
+		const { db } = fakeDb();
+		await expect(
+			logSleepDiary(
+				db,
+				"2026-08-11",
+				{ attempted: true },
+				{
+					nap: [{ start_at: T("15:00"), end_at: T("14:00") }],
+				},
+			),
+		).rejects.toThrow(/nap interval ends before it starts/);
+	});
+
+	it("accepts one still in progress", async () => {
+		const { db } = fakeDb();
+		await expect(
+			logSleepDiary(db, "2026-08-11", { attempted: true }, { nap: [{ start_at: T("15:00") }] }),
+		).resolves.toBeUndefined();
+	});
+});
+
 describe("input validation", () => {
 	it("requires a timestamp to carry its offset, since a night crosses midnight", () => {
 		expect(timestampSchema.safeParse("2026-08-10T23:47:00-04:00").success).toBe(true);
@@ -240,5 +351,30 @@ describe("input validation", () => {
 
 	it("keeps the calendar validation", () => {
 		expect(logSleepDiaryInput.date.safeParse("2026-02-30").success).toBe(false);
+	});
+
+	it("bounds the daytime rating to the 1-5 scale", () => {
+		expect(logSleepDiaryInput.daytime_rating.safeParse(0).success).toBe(false);
+		expect(logSleepDiaryInput.daytime_rating.safeParse(6).success).toBe(false);
+		expect(logSleepDiaryInput.daytime_rating.safeParse(3).success).toBe(true);
+		expect(logSleepDiaryInput.daytime_rating.safeParse(3.5).success).toBe(false);
+	});
+
+	it("rejects negative durations and counts", () => {
+		const counters = [
+			logSleepDiaryInput.est_onset_latency_min,
+			logSleepDiaryInput.remembered_awakenings,
+			logSleepDiaryInput.est_awake_minutes,
+		];
+		for (const counter of counters) {
+			expect(counter.safeParse(-1).success).toBe(false);
+			expect(counter.safeParse(0).success).toBe(true);
+			expect(counter.safeParse(2.5).success).toBe(false);
+		}
+	});
+
+	it("requires an interval to have a start", () => {
+		expect(logSleepDiaryInput.naps.safeParse([{ end_at: T("15:00") }]).success).toBe(false);
+		expect(logSleepDiaryInput.naps.safeParse([{ start_at: T("15:00") }]).success).toBe(true);
 	});
 });
