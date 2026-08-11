@@ -15,9 +15,7 @@ const body = (items: NutritionItem[]) =>
 
 const entry = (over: Partial<NutritionEntry>): NutritionEntry => ({
 	id: "01J0000000000000000000000",
-	stem: "2026-08-04-093000",
 	type: "nutrition-entry",
-	tags: ["health/nutrition"],
 	date: "2026-08-04",
 	logged_at: "2026-08-04T13:30:00.000Z",
 	source: "claude",

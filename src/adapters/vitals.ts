@@ -158,7 +158,6 @@ export const vitalsAdapter: Adapter<VitalsBody, LogVitalsInput, EditVitalsInput>
 	type: "vitals-entry",
 	table: "vitals",
 	childTables: [],
-	tags: ["health/vitals"],
 	logInput: logVitalsInput,
 	editInput: editVitalsInput,
 	logDescription,

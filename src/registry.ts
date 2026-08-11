@@ -14,7 +14,6 @@ export interface Adapter<Body, LogInput, EditInput> {
 	type: EntryType;
 	table: string; // D1 header table, e.g. "meals"
 	childTables: string[]; // child tables to clear on edit/delete, e.g. ["meal_items"]
-	tags: string[]; // Obsidian tags, e.g. ["health/nutrition"]
 	logInput: ZodRawShape;
 	editInput: ZodRawShape;
 	logDescription: string; // tool-facing prose, colocated with the input schemas it describes

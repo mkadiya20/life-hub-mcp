@@ -141,7 +141,6 @@ export const bodyweightAdapter: Adapter<BodyweightBody, LogWeightInput, EditBody
 	type: "bodyweight-entry",
 	table: "weight",
 	childTables: [],
-	tags: ["health/bodyweight"],
 	logInput: logWeightInput,
 	editInput: editBodyweightInput,
 	logDescription,

@@ -6,9 +6,7 @@ const toBody = (input: Parameters<typeof vitalsAdapter.toBody>[0]) => vitalsAdap
 
 const entry = (over: Partial<VitalsEntry>): VitalsEntry => ({
 	id: "01J0000000000000000000000",
-	stem: "2026-08-04-093000",
 	type: "vitals-entry",
-	tags: ["health/vitals"],
 	date: "2026-08-04",
 	logged_at: "2026-08-04T13:30:00.000Z",
 	source: "claude",

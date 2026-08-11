@@ -5,9 +5,7 @@ import type { ChildRows, Row } from "@/rows";
 
 const mock = (over: Partial<TcfMockEntry>): TcfMockEntry => ({
 	id: "01J0000000000000000000000",
-	stem: "2026-08-04-093000",
 	type: "tcf-mock-entry",
-	tags: ["fr/tcf"],
 	date: "2026-08-04",
 	logged_at: "2026-08-04T13:30:00.000Z",
 	source: "claude",

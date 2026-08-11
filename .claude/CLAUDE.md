@@ -34,12 +34,19 @@ Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_mis
 `mock_task_weaknesses`, `sleep`.
 
 - Entries carry a ULID `id` (stable identifier) and a `logical_date` (what dashboards group on).
-- **`sleep` is outside the registry.** Its primary key is `logical_date`, it has no ULID, stem
-  or envelope, and it is written externally — none of the `Adapter<>` contract fits. Its access
+- **`sleep` is outside the registry.** Its primary key is `logical_date`, it has no ULID or
+  envelope, and it is written externally — none of the `Adapter<>` contract fits. Its access
   lives in `src/sleep.ts`, a peer of `src/store.ts`, NOT in `src/adapters/`. Registering it
   would silently wire it into `get_entries` and `delete_entry`, which dispatch over the whole
   registry, and a generic delete of a sleep row would break the two-writer rule below.
-- Daily/weekly totals are always DERIVED at read time, never stored as mutable aggregates.
+- **Totals are always DERIVED at read time, never stored as mutable aggregates.** This holds
+  per entry as well as per day: a meal's macros are summed from `meal_items` on read, not kept
+  on the header. A stored copy is what let the items drift out of agreement with their header
+  once already (migration 0002 repaired it, and nothing noticed for weeks because reads used
+  the copy).
+- **D1 enforces declared foreign keys, including ON DELETE CASCADE.** Verified, and it matters:
+  dropping a parent table performs an implicit DELETE that empties its children, so a migration
+  recreating a parent must copy and drop the CHILD first. See `migrations/0006`.
 - Migrations are numbered SQL in `migrations/`, applied with
   `wrangler d1 migrations apply life-hub --remote`.
 

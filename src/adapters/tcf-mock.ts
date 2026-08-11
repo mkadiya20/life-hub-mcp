@@ -526,7 +526,6 @@ export const tcfMockAdapter: Adapter<TcfMockBody, LogMockInput, EditMockInput> =
 	type: "tcf-mock-entry",
 	table: "mocks",
 	childTables: ["mock_misses", "mock_tasks", "mock_task_weaknesses"],
-	tags: ["french/tcf"],
 	logInput: logMockInput,
 	editInput: editMockInput,
 	logDescription,

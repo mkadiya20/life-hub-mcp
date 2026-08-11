@@ -34,7 +34,6 @@ export interface PreparedWrite {
 /** Envelope columns present on EVERY header table; each adapter's TableSchema prepends these. */
 export const ENVELOPE_COLUMNS: ColumnDoc[] = [
 	{ name: "id", type: "TEXT", note: "ULID primary key; stable identity + tool-facing key" },
-	{ name: "stem", type: "TEXT", note: "UNIQUE 'YYYY-MM-DD-HHMMSS' handle; not usually queried" },
 	{
 		name: "logical_date",
 		type: "TEXT",
@@ -43,18 +42,15 @@ export const ENVELOPE_COLUMNS: ColumnDoc[] = [
 	{ name: "logged_at", type: "TEXT", note: "true UTC instant, ISO 8601" },
 	{ name: "updated_at", type: "TEXT", note: "UTC ISO 8601, set on edit; NULL if never edited" },
 	{ name: "source", type: "TEXT", note: "always 'claude' for now" },
-	{ name: "tags", type: "TEXT", note: "JSON array of Obsidian tags; not a queryable column" },
 ];
 
 /** Envelope -> header columns. `updated_at` is set by the store on edit, not here. */
 export function envelopeToColumns(e: Envelope): Row {
 	return {
 		id: e.id,
-		stem: e.stem,
 		logical_date: e.date,
 		logged_at: e.logged_at,
 		source: e.source,
-		tags: JSON.stringify(e.tags ?? []),
 	};
 }
 
@@ -62,23 +58,11 @@ export function envelopeToColumns(e: Envelope): Row {
 export function envelopeFromColumns(row: Row, type: EntryType): Envelope {
 	return {
 		id: row.id as string,
-		stem: row.stem as string,
 		type,
-		tags: parseTags(row.tags),
 		date: row.logical_date as string,
 		logged_at: row.logged_at as string,
 		source: row.source as Envelope["source"],
 	};
-}
-
-function parseTags(raw: unknown): string[] {
-	if (typeof raw !== "string" || raw.length === 0) return [];
-	try {
-		const parsed = JSON.parse(raw);
-		return Array.isArray(parsed) ? (parsed as string[]) : [];
-	} catch {
-		return [];
-	}
 }
 
 // D1 wants `null` for absent optional columns; entry shapes use `undefined`. These bridge both ways.

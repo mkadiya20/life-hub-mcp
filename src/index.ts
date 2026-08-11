@@ -46,7 +46,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			{ description: a.logDescription, inputSchema: a.logInput },
 			async (input: { date?: string }) => {
 				const body = a.toBody(input);
-				const { entry } = createEntry(a.type, a.tags, body, input.date);
+				const entry = createEntry(a.type, body, input.date);
 				await insertEntry(this.db, entry as Entry);
 				return json({ id: entry.id, entry });
 			},

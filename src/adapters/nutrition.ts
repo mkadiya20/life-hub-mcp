@@ -106,7 +106,7 @@ export function toNutritionBody(input: LogMealInput): NutritionBody {
 }
 
 /** Editable fields; passing `date` re-dates the entry (updates its logical_date). Everything
- * else (id, stem, type, logged_at, source, input_text) is immutable. */
+ * else (id, type, logged_at, source, input_text) is immutable. */
 export const editNutritionInput = {
 	items: z.array(itemSchema).min(1).optional(),
 	meal: mealSchema.optional(),
@@ -121,8 +121,9 @@ export type EditNutritionInput = {
 	date?: string;
 };
 
-/** Recompute totals if items changed; caller persists via updateEntry (a plain UPDATE, even
- * when `date` changes — no file relocation, the store is D1). */
+/** Caller persists via updateEntry (a plain UPDATE, even when `date` changes — the store is
+ * D1). Totals are recomputed because they are part of the entry this returns to the caller;
+ * they are simply not written to the header. */
 export function applyNutritionEdit(
 	entry: NutritionEntry,
 	patch: EditNutritionInput,
@@ -179,17 +180,15 @@ export function dailyTotals(entries: NutritionEntry[]): DailyTotal[] {
 }
 
 function toNutritionRows(e: NutritionEntry): PreparedWrite {
-	// Header carries the derived totals; meal_items carries raw per-unit macros + qty, by seq.
+	// Totals are NOT stored: meal_items holds the per-unit macros + qty they are summed from,
+	// and fromRows recomputes them. A stored copy is what let the items drift out of agreement
+	// with the header once already (migration 0002).
 	return {
 		header: {
 			...envelopeToColumns(e),
 			meal: orNull(e.meal),
 			confidence: e.confidence,
 			input_text: e.input_text,
-			calories: e.calories,
-			protein_g: e.protein_g,
-			carbs_g: orNull(e.carbs_g),
-			fat_g: orNull(e.fat_g),
 		},
 		children: [
 			{
@@ -227,10 +226,7 @@ function nutritionFromRows(header: Row, children: ChildRows): NutritionEntry {
 		...envelopeFromColumns(header, "nutrition-entry"),
 		type: "nutrition-entry",
 		meal: header.meal === null || header.meal === undefined ? undefined : (header.meal as Meal),
-		calories: Number(header.calories),
-		protein_g: Number(header.protein_g),
-		carbs_g: numOrNull(header.carbs_g),
-		fat_g: numOrNull(header.fat_g),
+		...deriveTotals(items),
 		confidence: header.confidence as Confidence,
 		input_text: String(header.input_text),
 		items,
@@ -303,7 +299,6 @@ export const nutritionAdapter: Adapter<NutritionBody, LogMealInput, EditNutritio
 	type: "nutrition-entry",
 	table: "meals",
 	childTables: ["meal_items"],
-	tags: ["health/nutrition"],
 	logInput: logMealInput,
 	editInput: editNutritionInput,
 	logDescription,

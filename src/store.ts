@@ -3,10 +3,11 @@
  * child-table row sets (shapes owned by the adapter's toRows/fromRows). Log types correlate by
  * the shared `logical_date` column, no cross-table FKs.
  *
- * D1 doesn't enforce declared FKs, so child rows are deleted explicitly (never via ON DELETE
- * CASCADE); each write is one db.batch([...]) (an implicit transaction).
+ * D1 DOES enforce declared FKs, including ON DELETE CASCADE. Child rows are still deleted
+ * explicitly so the statement set is the same whether or not a cascade fires; each write is one
+ * db.batch([...]) (an implicit transaction). Insert order matters: header before children.
  */
-import { type Entry, type EntryType, suffixStem } from "@/entry";
+import type { Entry, EntryType } from "@/entry";
 import { adapter, registry } from "@/registry";
 import type { ChildRows, PreparedWrite, Row } from "@/rows";
 
@@ -42,28 +43,14 @@ function childStatements(
 	return stmts;
 }
 
-/**
- * Insert a new entry. Honors "never silently overwrite a distinct entry": on a UNIQUE stem
- * collision (astronomically rare for one manual user) the stem is bumped `-N` and retried.
- */
-export async function insertEntry(db: D1Database, entry: Entry): Promise<string> {
+/** Insert a new entry: header first, then its child rows — D1 enforces the child FKs. */
+export async function insertEntry(db: D1Database, entry: Entry): Promise<void> {
 	const a = adapter(entry.type);
-	for (let n = 1; ; n++) {
-		const prepared = a.toRows(entry);
-		try {
-			await db.batch([
-				insertStmt(db, a.table, prepared.header),
-				...childStatements(db, entry.type, entry.id, prepared.children),
-			]);
-			return entry.stem;
-		} catch (err) {
-			if (n < 5 && isStemCollision(err)) {
-				entry.stem = suffixStem(baseStem(entry.stem), n + 1);
-				continue;
-			}
-			throw err;
-		}
-	}
+	const prepared = a.toRows(entry);
+	await db.batch([
+		insertStmt(db, a.table, prepared.header),
+		...childStatements(db, entry.type, entry.id, prepared.children),
+	]);
 }
 
 /** Overwrite an entry by id (edit). Sets `updated_at`; replaces child rows wholesale. */
@@ -155,14 +142,4 @@ async function fetchChildren(
 		}
 	}
 	return out;
-}
-
-function isStemCollision(err: unknown): boolean {
-	const msg = err instanceof Error ? err.message : String(err);
-	return /UNIQUE|constraint/i.test(msg) && /stem/i.test(msg);
-}
-
-/** Strip an existing `-N` collision suffix (only one trailing a full HHMMSS, so the time survives). */
-function baseStem(stem: string): string {
-	return stem.replace(/^(\d{4}-\d{2}-\d{2}-\d{6})-\d+$/, "$1");
 }
