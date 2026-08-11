@@ -10,17 +10,18 @@
  */
 import { z } from "zod";
 import type { Envelope } from "@/entry";
+import type { BodyOf } from "@/fields";
+import { definedOnly, field, fieldSpec } from "@/fields";
 import type { Adapter } from "@/registry";
 import type { ChildRows, PreparedWrite, Row, TableSchema } from "@/rows";
 import {
 	ENVELOPE_COLUMNS,
 	envelopeFromColumns,
 	envelopeToColumns,
-	numOrNull,
 	orNull,
 	strOrNull,
 } from "@/rows";
-import { dateSchema, inputTextSchema } from "@/schema";
+import { inputTextSchema } from "@/schema";
 
 export type MockSection = "reading" | "listening" | "writing";
 
@@ -80,72 +81,54 @@ export const taskSchema = z.object({
 export type TcfMiss = z.infer<typeof missSchema>;
 export type TcfTask = z.infer<typeof taskSchema>;
 
-export interface TcfMockBody {
-	mock_id: string;
-	section: MockSection;
-	score: number;
-	questions_total?: number; // MCQ only
+// Header columns only. `misses` and `tasks` fan out to three child tables through a composite
+// FK, which is this adapter's own business — see toMockRows.
+const headerFields = {
+	mock_id: field(z.string().min(1).describe('human label for the mock, e.g. "BonTCF-CE-03"')),
+	section: field(sectionSchema),
+	score: field(z.number().nonnegative().describe("0–699 for reading/listening, /20 for writing")),
+	questions_total: field(z.number().int().positive().optional(), {
+		sqlType: "INTEGER",
+		note: "required for reading/listening; total questions in the section",
+	}),
+	notes: field(z.string().min(1).optional()),
+	input_text: field(inputTextSchema.optional(), { editable: false }),
+};
+const spec = fieldSpec(headerFields);
+
+export type TcfMockBody = BodyOf<typeof headerFields> & {
 	misses?: TcfMiss[]; // MCQ only
 	tasks?: TcfTask[]; // writing only
-	notes?: string;
-	input_text?: string;
-}
+};
 
 export type TcfMockEntry = Envelope & { type: "tcf-mock-entry" } & TcfMockBody;
 
 const isMcq = (section: MockSection) => section === "reading" || section === "listening";
 
 export const logMockInput = {
-	mock_id: z.string().min(1).describe('human label for the mock, e.g. "BonTCF-CE-03"'),
-	section: sectionSchema,
-	score: z.number().nonnegative().describe("0–699 for reading/listening, /20 for writing"),
-	questions_total: z
-		.number()
-		.int()
-		.positive()
-		.optional()
-		.describe("required for reading/listening; total questions in the section"),
+	...spec.logInput,
 	misses: z
 		.array(missSchema)
 		.optional()
 		.describe("reading/listening only: the wrong/slow questions (not all questions)"),
 	tasks: z.array(taskSchema).optional().describe("writing only: per-task scores + weaknesses"),
-	notes: z.string().min(1).optional(),
-	input_text: inputTextSchema.optional(),
-	date: dateSchema.optional(),
 };
 
-export type LogMockInput = {
-	mock_id: string;
-	section: MockSection;
-	score: number;
-	questions_total?: number;
+export type LogMockInput = BodyOf<typeof headerFields> & {
 	misses?: TcfMiss[];
 	tasks?: TcfTask[];
-	notes?: string;
-	input_text?: string;
 	date?: string;
 };
 
 export const editMockInput = {
-	mock_id: z.string().min(1).optional(),
-	section: sectionSchema.optional(),
-	score: z.number().nonnegative().optional(),
-	questions_total: z.number().int().positive().optional(),
+	...spec.editInput,
 	misses: z.array(missSchema).optional(),
 	tasks: z.array(taskSchema).optional(),
-	notes: z.string().min(1).optional(),
-	date: dateSchema.optional(),
 };
 
-export type EditMockInput = {
-	mock_id?: string;
-	section?: MockSection;
-	score?: number;
-	questions_total?: number;
+export type EditMockInput = Partial<BodyOf<typeof headerFields>> & {
 	misses?: TcfMiss[];
 	tasks?: TcfTask[];
-	notes?: string;
 	date?: string;
 };
 
@@ -174,32 +157,13 @@ function assertMock(m: Pick<TcfMockBody, "section" | "questions_total" | "misses
 
 export function toMockBody(input: LogMockInput): TcfMockBody {
 	assertMock(input);
-	return {
-		mock_id: input.mock_id,
-		section: input.section,
-		score: input.score,
-		questions_total: input.questions_total,
-		misses: input.misses,
-		tasks: input.tasks,
-		notes: input.notes,
-		input_text: input.input_text,
-	};
+	return { ...spec.pick(input), misses: input.misses, tasks: input.tasks };
 }
 
 /** Merge patch onto the entry; `misses`/`tasks` replace the whole array if provided. Re-run
  * the branch guard so an edit can't produce an invalid section/payload combination. */
 export function applyMockEdit(entry: TcfMockEntry, patch: EditMockInput): TcfMockEntry {
-	const merged: TcfMockEntry = {
-		...entry,
-		date: patch.date ?? entry.date,
-		mock_id: patch.mock_id ?? entry.mock_id,
-		section: patch.section ?? entry.section,
-		score: patch.score ?? entry.score,
-		questions_total: patch.questions_total ?? entry.questions_total,
-		misses: patch.misses ?? entry.misses,
-		tasks: patch.tasks ?? entry.tasks,
-		notes: patch.notes ?? entry.notes,
-	};
+	const merged: TcfMockEntry = { ...entry, ...definedOnly(patch) };
 	assertMock(merged);
 	return merged;
 }
@@ -324,15 +288,7 @@ export function mockStats(entries: TcfMockEntry[], section?: MockSection): MockS
 // --- D1 row (de)serialization ------------------------------------------------------------
 
 function toMockRows(e: TcfMockEntry): PreparedWrite {
-	const header: Row = {
-		...envelopeToColumns(e),
-		mock_id: e.mock_id,
-		section: e.section,
-		score: e.score,
-		questions_total: orNull(e.questions_total),
-		notes: orNull(e.notes),
-		input_text: orNull(e.input_text),
-	};
+	const header: Row = { ...envelopeToColumns(e), ...spec.toColumns(e) };
 
 	const children: PreparedWrite["children"] = [];
 	if (isMcq(e.section)) {
@@ -378,12 +334,8 @@ function mockFromRows(header: Row, children: ChildRows): TcfMockEntry {
 	const base = {
 		...envelopeFromColumns(header, "tcf-mock-entry"),
 		type: "tcf-mock-entry" as const,
-		mock_id: String(header.mock_id),
+		...spec.fromColumns(header),
 		section,
-		score: Number(header.score),
-		questions_total: numOrNull(header.questions_total),
-		notes: strOrNull(header.notes),
-		input_text: strOrNull(header.input_text),
 	};
 
 	if (isMcq(section)) {
@@ -450,15 +402,7 @@ const editDescription =
 const schema: TableSchema = {
 	table: "mocks",
 	purpose: "one row per TCF mock exam; body branches by section (MCQ vs writing)",
-	columns: [
-		...ENVELOPE_COLUMNS,
-		{ name: "mock_id", type: "TEXT", note: "human label, e.g. BonTCF-CE-03" },
-		{ name: "section", type: "TEXT" },
-		{ name: "score", type: "REAL", note: "0-699 for reading/listening, /20 for writing" },
-		{ name: "questions_total", type: "INTEGER", note: "MCQ only; NULL for writing" },
-		{ name: "notes", type: "TEXT", note: "optional" },
-		{ name: "input_text", type: "TEXT", note: "user's raw notes, or NULL" },
-	],
+	columns: [...ENVELOPE_COLUMNS, ...spec.schemaColumns()],
 	enums: { section: ["reading", "listening", "writing"] },
 	children: [
 		{

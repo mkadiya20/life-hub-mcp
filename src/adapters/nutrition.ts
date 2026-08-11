@@ -4,6 +4,8 @@
  */
 import { z } from "zod";
 import type { Envelope } from "@/entry";
+import type { BodyOf } from "@/fields";
+import { definedOnly, field, fieldSpec } from "@/fields";
 import type { Adapter } from "@/registry";
 import type { ChildRows, PreparedWrite, Row, TableSchema } from "@/rows";
 import {
@@ -14,10 +16,13 @@ import {
 	orNull,
 	strOrNull,
 } from "@/rows";
-import { dateSchema, inputTextSchema } from "@/schema";
+import { inputTextSchema } from "@/schema";
 
-export type Meal = "breakfast" | "lunch" | "dinner" | "snack";
-export type Confidence = "low" | "medium" | "high";
+export const mealSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
+export const confidenceSchema = z.enum(["low", "medium", "high"]);
+
+export type Meal = z.infer<typeof mealSchema>;
+export type Confidence = z.infer<typeof confidenceSchema>;
 
 export interface NutritionItem {
 	name: string;
@@ -29,24 +34,28 @@ export interface NutritionItem {
 	fat_g?: number;
 }
 
-export interface NutritionBody {
-	meal?: Meal;
+// Header columns only. `items` lives in meal_items and the four macro totals are derived from
+// them on read, so neither is a column and neither belongs in the spec.
+const headerFields = {
+	meal: field(mealSchema.optional()),
+	confidence: field(confidenceSchema),
+	input_text: field(inputTextSchema, { editable: false }),
+};
+const spec = fieldSpec(headerFields);
+
+interface Totals {
 	calories: number;
 	protein_g: number;
 	carbs_g?: number;
 	fat_g?: number;
-	confidence: Confidence;
-	input_text: string;
-	items: NutritionItem[];
 }
+
+export type NutritionBody = BodyOf<typeof headerFields> & Totals & { items: NutritionItem[] };
 
 export type NutritionEntry = Envelope & { type: "nutrition-entry" } & NutritionBody;
 
 // Round to 1 decimal to strip float-accumulation noise (e.g. 60.699999999999996 → 60.7).
 const round1 = (n: number) => Math.round(n * 10) / 10;
-
-export const mealSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
-export const confidenceSchema = z.enum(["low", "medium", "high"]);
 
 // Macros are per single unit; entry totals multiply by qty (see deriveTotals).
 export const itemSchema = z.object({
@@ -60,18 +69,13 @@ export const itemSchema = z.object({
 });
 
 export const logMealInput = {
-	items: z.array(itemSchema).min(1),
-	meal: mealSchema.optional(),
+	...spec.logInput,
 	confidence: confidenceSchema.default("medium"),
-	input_text: inputTextSchema,
-	date: dateSchema.optional(),
+	items: z.array(itemSchema).min(1),
 };
 
-export type LogMealInput = {
+export type LogMealInput = BodyOf<typeof headerFields> & {
 	items: z.infer<typeof itemSchema>[];
-	meal?: z.infer<typeof mealSchema>;
-	confidence: z.infer<typeof confidenceSchema>;
-	input_text: string;
 	date?: string;
 };
 
@@ -97,10 +101,8 @@ function deriveTotals(
 
 export function toNutritionBody(input: LogMealInput): NutritionBody {
 	return {
-		meal: input.meal,
+		...spec.pick(input),
 		...deriveTotals(input.items),
-		confidence: input.confidence,
-		input_text: input.input_text,
 		items: input.items,
 	};
 }
@@ -108,16 +110,12 @@ export function toNutritionBody(input: LogMealInput): NutritionBody {
 /** Editable fields; passing `date` re-dates the entry (updates its logical_date). Everything
  * else (id, type, logged_at, source, input_text) is immutable. */
 export const editNutritionInput = {
+	...spec.editInput,
 	items: z.array(itemSchema).min(1).optional(),
-	meal: mealSchema.optional(),
-	confidence: confidenceSchema.optional(),
-	date: dateSchema.optional(),
 };
 
-export type EditNutritionInput = {
+export type EditNutritionInput = Partial<BodyOf<typeof headerFields>> & {
 	items?: Item[];
-	meal?: z.infer<typeof mealSchema>;
-	confidence?: z.infer<typeof confidenceSchema>;
 	date?: string;
 };
 
@@ -131,9 +129,7 @@ export function applyNutritionEdit(
 	const items = patch.items ?? entry.items;
 	return {
 		...entry,
-		date: patch.date ?? entry.date,
-		meal: patch.meal ?? entry.meal,
-		confidence: patch.confidence ?? entry.confidence,
+		...definedOnly(patch),
 		items,
 		...deriveTotals(items),
 	};
@@ -184,12 +180,7 @@ function toNutritionRows(e: NutritionEntry): PreparedWrite {
 	// and fromRows recomputes them. A stored copy is what let the items drift out of agreement
 	// with the header once already (migration 0002).
 	return {
-		header: {
-			...envelopeToColumns(e),
-			meal: orNull(e.meal),
-			confidence: e.confidence,
-			input_text: e.input_text,
-		},
+		header: { ...envelopeToColumns(e), ...spec.toColumns(e) },
 		children: [
 			{
 				table: "meal_items",
@@ -225,10 +216,8 @@ function nutritionFromRows(header: Row, children: ChildRows): NutritionEntry {
 	return {
 		...envelopeFromColumns(header, "nutrition-entry"),
 		type: "nutrition-entry",
-		meal: header.meal === null || header.meal === undefined ? undefined : (header.meal as Meal),
+		...spec.fromColumns(header),
 		...deriveTotals(items),
-		confidence: header.confidence as Confidence,
-		input_text: String(header.input_text),
 		items,
 	};
 }

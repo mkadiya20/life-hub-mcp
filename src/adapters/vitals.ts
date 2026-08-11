@@ -1,64 +1,32 @@
-/** Vitals adapter: flat body for blood pressure (mmHg) + resting heart rate (BPM).
+/** Vitals adapter: blood pressure (mmHg) + resting heart rate (BPM).
  * BP is all-or-nothing; every entry needs at least one measurement. */
 import { z } from "zod";
 import type { Envelope } from "@/entry";
+import type { BodyOf } from "@/fields";
+import { definedOnly, field, fieldSpec } from "@/fields";
 import type { Adapter } from "@/registry";
 import type { ChildRows, PreparedWrite, Row, TableSchema } from "@/rows";
-import {
-	ENVELOPE_COLUMNS,
-	envelopeFromColumns,
-	envelopeToColumns,
-	numOrNull,
-	orNull,
-	strOrNull,
-} from "@/rows";
-import { dateSchema, inputTextSchema } from "@/schema";
+import { ENVELOPE_COLUMNS, envelopeFromColumns, envelopeToColumns } from "@/rows";
+import { inputTextSchema } from "@/schema";
 
-export interface VitalsBody {
-	systolic_mmhg?: number;
-	diastolic_mmhg?: number;
-	resting_hr_bpm?: number;
-	notes?: string;
-	input_text?: string;
-}
+const fields = {
+	systolic_mmhg: field(z.number().positive().optional(), { note: "BP systolic" }),
+	diastolic_mmhg: field(z.number().positive().optional(), { note: "BP diastolic" }),
+	resting_hr_bpm: field(z.number().positive().optional(), { note: "resting heart rate" }),
+	notes: field(z.string().min(1).optional()),
+	input_text: field(inputTextSchema.optional(), { editable: false }),
+};
+const spec = fieldSpec(fields);
 
+export type VitalsBody = BodyOf<typeof fields>;
 export type VitalsEntry = Envelope & { type: "vitals-entry" } & VitalsBody;
 
-export const logVitalsInput = {
-	systolic_mmhg: z.number().positive().optional(),
-	diastolic_mmhg: z.number().positive().optional(),
-	resting_hr_bpm: z.number().positive().optional(),
-	notes: z.string().min(1).optional(),
-	input_text: inputTextSchema.optional(),
-	date: dateSchema.optional(),
-};
+export type LogVitalsInput = VitalsBody & { date?: string };
+export type EditVitalsInput = Partial<VitalsBody> & { date?: string };
 
-export type LogVitalsInput = {
-	systolic_mmhg?: number;
-	diastolic_mmhg?: number;
-	resting_hr_bpm?: number;
-	notes?: string;
-	input_text?: string;
-	date?: string;
-};
+type Measurements = Pick<VitalsBody, "systolic_mmhg" | "diastolic_mmhg" | "resting_hr_bpm">;
 
-export const editVitalsInput = {
-	systolic_mmhg: z.number().positive().optional(),
-	diastolic_mmhg: z.number().positive().optional(),
-	resting_hr_bpm: z.number().positive().optional(),
-	notes: z.string().min(1).optional(),
-	date: dateSchema.optional(),
-};
-
-export type EditVitalsInput = {
-	systolic_mmhg?: number;
-	diastolic_mmhg?: number;
-	resting_hr_bpm?: number;
-	notes?: string;
-	date?: string;
-};
-
-function assertVitals(v: Pick<VitalsBody, "systolic_mmhg" | "diastolic_mmhg" | "resting_hr_bpm">) {
+function assertVitals(v: Measurements) {
 	const hasSys = v.systolic_mmhg !== undefined;
 	const hasDia = v.diastolic_mmhg !== undefined;
 	if (hasSys !== hasDia) {
@@ -71,51 +39,24 @@ function assertVitals(v: Pick<VitalsBody, "systolic_mmhg" | "diastolic_mmhg" | "
 
 function toVitalsBody(input: LogVitalsInput): VitalsBody {
 	assertVitals(input);
-	return {
-		systolic_mmhg: input.systolic_mmhg,
-		diastolic_mmhg: input.diastolic_mmhg,
-		resting_hr_bpm: input.resting_hr_bpm,
-		notes: input.notes,
-		input_text: input.input_text,
-	};
+	return spec.pick(input);
 }
 
 function applyVitalsEdit(entry: VitalsEntry, patch: EditVitalsInput): VitalsEntry {
-	const merged = {
-		...entry,
-		date: patch.date ?? entry.date,
-		systolic_mmhg: patch.systolic_mmhg ?? entry.systolic_mmhg,
-		diastolic_mmhg: patch.diastolic_mmhg ?? entry.diastolic_mmhg,
-		resting_hr_bpm: patch.resting_hr_bpm ?? entry.resting_hr_bpm,
-		notes: patch.notes ?? entry.notes,
-	};
+	const merged = { ...entry, ...definedOnly(patch) };
 	assertVitals(merged);
 	return merged;
 }
 
 function toVitalsRows(e: VitalsEntry): PreparedWrite {
-	return {
-		header: {
-			...envelopeToColumns(e),
-			systolic_mmhg: orNull(e.systolic_mmhg),
-			diastolic_mmhg: orNull(e.diastolic_mmhg),
-			resting_hr_bpm: orNull(e.resting_hr_bpm),
-			notes: orNull(e.notes),
-			input_text: orNull(e.input_text),
-		},
-		children: [],
-	};
+	return { header: { ...envelopeToColumns(e), ...spec.toColumns(e) }, children: [] };
 }
 
 function vitalsFromRows(header: Row, _children: ChildRows): VitalsEntry {
 	return {
 		...envelopeFromColumns(header, "vitals-entry"),
 		type: "vitals-entry",
-		systolic_mmhg: numOrNull(header.systolic_mmhg),
-		diastolic_mmhg: numOrNull(header.diastolic_mmhg),
-		resting_hr_bpm: numOrNull(header.resting_hr_bpm),
-		notes: strOrNull(header.notes),
-		input_text: strOrNull(header.input_text),
+		...spec.fromColumns(header),
 	};
 }
 
@@ -138,14 +79,7 @@ const editDescription =
 const schema: TableSchema = {
 	table: "vitals",
 	purpose: "one row per vitals reading (blood pressure and/or resting heart rate)",
-	columns: [
-		...ENVELOPE_COLUMNS,
-		{ name: "systolic_mmhg", type: "REAL", note: "BP systolic; NULL unless BP recorded" },
-		{ name: "diastolic_mmhg", type: "REAL", note: "BP diastolic; NULL unless BP recorded" },
-		{ name: "resting_hr_bpm", type: "REAL", note: "resting heart rate; NULL if not recorded" },
-		{ name: "notes", type: "TEXT", note: "optional" },
-		{ name: "input_text", type: "TEXT", note: "user's original message, or NULL" },
-	],
+	columns: [...ENVELOPE_COLUMNS, ...spec.schemaColumns()],
 	examples: [
 		{
 			question: "blood-pressure readings where systolic was elevated",
@@ -158,8 +92,8 @@ export const vitalsAdapter: Adapter<VitalsBody, LogVitalsInput, EditVitalsInput>
 	type: "vitals-entry",
 	table: "vitals",
 	childTables: [],
-	logInput: logVitalsInput,
-	editInput: editVitalsInput,
+	logInput: spec.logInput,
+	editInput: spec.editInput,
 	logDescription,
 	editDescription,
 	schema,

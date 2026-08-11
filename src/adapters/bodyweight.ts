@@ -1,110 +1,27 @@
 /** Bodyweight adapter: a flat body (no items, no derived totals). Weight in lbs, waist in inches. */
 import { z } from "zod";
 import type { Envelope } from "@/entry";
+import type { BodyOf } from "@/fields";
+import { definedOnly, field, fieldSpec } from "@/fields";
 import type { Adapter } from "@/registry";
 import type { ChildRows, PreparedWrite, Row, TableSchema } from "@/rows";
-import {
-	ENVELOPE_COLUMNS,
-	envelopeFromColumns,
-	envelopeToColumns,
-	numOrNull,
-	orNull,
-	strOrNull,
-} from "@/rows";
-import { dateSchema, inputTextSchema } from "@/schema";
+import { ENVELOPE_COLUMNS, envelopeFromColumns, envelopeToColumns } from "@/rows";
+import { inputTextSchema } from "@/schema";
 
-export interface BodyweightBody {
-	weight_lbs: number;
-	waist_in?: number;
-	body_fat_pct?: number;
-	notes?: string;
-	input_text?: string;
-}
+const fields = {
+	weight_lbs: field(z.number().positive(), { note: "pounds" }),
+	waist_in: field(z.number().positive().optional(), { note: "inches" }),
+	body_fat_pct: field(z.number().positive().max(100).optional(), { note: "percent 0-100" }),
+	notes: field(z.string().min(1).optional()),
+	input_text: field(inputTextSchema.optional(), { editable: false }),
+};
+const spec = fieldSpec(fields);
 
+export type BodyweightBody = BodyOf<typeof fields>;
 export type BodyweightEntry = Envelope & { type: "bodyweight-entry" } & BodyweightBody;
 
-export const logWeightInput = {
-	weight_lbs: z.number().positive(),
-	waist_in: z.number().positive().optional(),
-	body_fat_pct: z.number().positive().max(100).optional(),
-	notes: z.string().min(1).optional(),
-	input_text: inputTextSchema.optional(),
-	date: dateSchema.optional(),
-};
-
-export type LogWeightInput = {
-	weight_lbs: number;
-	waist_in?: number;
-	body_fat_pct?: number;
-	notes?: string;
-	input_text?: string;
-	date?: string;
-};
-
-/** Editable fields; passing `date` re-dates the entry (updates its logical_date). */
-export const editBodyweightInput = {
-	weight_lbs: z.number().positive().optional(),
-	waist_in: z.number().positive().optional(),
-	body_fat_pct: z.number().positive().max(100).optional(),
-	notes: z.string().min(1).optional(),
-	date: dateSchema.optional(),
-};
-
-export type EditBodyweightInput = {
-	weight_lbs?: number;
-	waist_in?: number;
-	body_fat_pct?: number;
-	notes?: string;
-	date?: string;
-};
-
-// Body = the input fields verbatim; `date` is an envelope concern, dropped.
-function toBodyweightBody(input: LogWeightInput): BodyweightBody {
-	return {
-		weight_lbs: input.weight_lbs,
-		waist_in: input.waist_in,
-		body_fat_pct: input.body_fat_pct,
-		notes: input.notes,
-		input_text: input.input_text,
-	};
-}
-
-function applyBodyweightEdit(entry: BodyweightEntry, patch: EditBodyweightInput): BodyweightEntry {
-	return {
-		...entry,
-		date: patch.date ?? entry.date,
-		weight_lbs: patch.weight_lbs ?? entry.weight_lbs,
-		waist_in: patch.waist_in ?? entry.waist_in,
-		body_fat_pct: patch.body_fat_pct ?? entry.body_fat_pct,
-		notes: patch.notes ?? entry.notes,
-	};
-}
-
-function toWeightRows(e: BodyweightEntry): PreparedWrite {
-	return {
-		header: {
-			...envelopeToColumns(e),
-			weight_lbs: e.weight_lbs,
-			waist_in: orNull(e.waist_in),
-			body_fat_pct: orNull(e.body_fat_pct),
-			notes: orNull(e.notes),
-			input_text: orNull(e.input_text),
-		},
-		children: [],
-	};
-}
-
-function weightFromRows(header: Row, _children: ChildRows): BodyweightEntry {
-	return {
-		...envelopeFromColumns(header, "bodyweight-entry"),
-		type: "bodyweight-entry",
-		weight_lbs: Number(header.weight_lbs),
-		waist_in: numOrNull(header.waist_in),
-		body_fat_pct: numOrNull(header.body_fat_pct),
-		notes: strOrNull(header.notes),
-		input_text: strOrNull(header.input_text),
-	};
-}
+export type LogWeightInput = BodyweightBody & { date?: string };
+export type EditBodyweightInput = Partial<BodyweightBody> & { date?: string };
 
 const logDescription =
 	"Log a bodyweight measurement as one immutable entry. `weight_lbs` is required; " +
@@ -121,14 +38,7 @@ const editDescription =
 const schema: TableSchema = {
 	table: "weight",
 	purpose: "one row per bodyweight measurement",
-	columns: [
-		...ENVELOPE_COLUMNS,
-		{ name: "weight_lbs", type: "REAL", note: "pounds" },
-		{ name: "waist_in", type: "REAL", note: "inches, or NULL" },
-		{ name: "body_fat_pct", type: "REAL", note: "percent 0-100, or NULL" },
-		{ name: "notes", type: "TEXT", note: "optional" },
-		{ name: "input_text", type: "TEXT", note: "user's original message, or NULL" },
-	],
+	columns: [...ENVELOPE_COLUMNS, ...spec.schemaColumns()],
 	examples: [
 		{
 			question: "weight trend over time",
@@ -141,13 +51,24 @@ export const bodyweightAdapter: Adapter<BodyweightBody, LogWeightInput, EditBody
 	type: "bodyweight-entry",
 	table: "weight",
 	childTables: [],
-	logInput: logWeightInput,
-	editInput: editBodyweightInput,
+	logInput: spec.logInput,
+	editInput: spec.editInput,
 	logDescription,
 	editDescription,
 	schema,
-	toBody: toBodyweightBody,
-	applyEdit: applyBodyweightEdit,
-	toRows: toWeightRows,
-	fromRows: weightFromRows,
+
+	toBody: (input) => spec.pick(input),
+
+	applyEdit: (entry, patch) => ({ ...entry, ...definedOnly(patch) }),
+
+	toRows: (e): PreparedWrite => ({
+		header: { ...envelopeToColumns(e), ...spec.toColumns(e) },
+		children: [],
+	}),
+
+	fromRows: (header: Row, _children: ChildRows): BodyweightEntry => ({
+		...envelopeFromColumns(header, "bodyweight-entry"),
+		type: "bodyweight-entry",
+		...spec.fromColumns(header),
+	}),
 };
