@@ -525,7 +525,11 @@ const schema: TableSchema = {
 export const tcfMockAdapter: Adapter<TcfMockBody, LogMockInput, EditMockInput> = {
 	type: "tcf-mock-entry",
 	table: "mocks",
-	childTables: ["mock_misses", "mock_tasks", "mock_task_weaknesses"],
+	childTables: [
+		{ table: "mock_misses", fk: "mock_id_fk" },
+		{ table: "mock_tasks", fk: "mock_id_fk" },
+		{ table: "mock_task_weaknesses", fk: "mock_id_fk" },
+	],
 	logInput: logMockInput,
 	editInput: editMockInput,
 	logDescription,

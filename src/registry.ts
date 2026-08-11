@@ -10,10 +10,17 @@ import { bodyweightAdapter } from "@/adapters/bodyweight";
 import { tcfMockAdapter } from "@/adapters/tcf-mock";
 import { vitalsAdapter } from "@/adapters/vitals";
 
+export interface ChildTable {
+	table: string; // e.g. "meal_items"
+	fk: string; // the column in `table` holding the header's id, e.g. "meal_id"
+}
+
 export interface Adapter<Body, LogInput, EditInput> {
 	type: EntryType;
 	table: string; // D1 header table, e.g. "meals"
-	childTables: string[]; // child tables to clear on edit/delete, e.g. ["meal_items"]
+	// Child tables, each naming the column holding the header id. Declared rather than inferred:
+	// the FK column name is the child's own business and follows no cross-table convention.
+	childTables: ChildTable[];
 	logInput: ZodRawShape;
 	editInput: ZodRawShape;
 	logDescription: string; // tool-facing prose, colocated with the input schemas it describes

@@ -11,11 +11,6 @@ import type { Entry, EntryType } from "@/entry";
 import { adapter, registry } from "@/registry";
 import type { ChildRows, PreparedWrite, Row } from "@/rows";
 
-/** The header-id FK column for a child table: `meal_id` (nutrition) or `mock_id_fk` (mocks). */
-function childFk(table: string): string {
-	return table.startsWith("meal_") ? "meal_id" : "mock_id_fk";
-}
-
 function insertStmt(db: D1Database, table: string, row: Row): D1PreparedStatement {
 	const cols = Object.keys(row);
 	const placeholders = cols.map(() => "?").join(", ");
@@ -24,8 +19,8 @@ function insertStmt(db: D1Database, table: string, row: Row): D1PreparedStatemen
 }
 
 function deleteChildStatements(db: D1Database, type: EntryType, id: string): D1PreparedStatement[] {
-	return adapter(type).childTables.map((table) =>
-		db.prepare(`DELETE FROM ${table} WHERE ${childFk(table)} = ?`).bind(id),
+	return adapter(type).childTables.map(({ table, fk }) =>
+		db.prepare(`DELETE FROM ${table} WHERE ${fk} = ?`).bind(id),
 	);
 }
 
@@ -129,8 +124,7 @@ async function fetchChildren(
 	const a = adapter(type);
 	const placeholders = ids.map(() => "?").join(", ");
 
-	for (const table of a.childTables) {
-		const fk = childFk(table);
+	for (const { table, fk } of a.childTables) {
 		const { results } = await db
 			.prepare(`SELECT * FROM ${table} WHERE ${fk} IN (${placeholders})`)
 			.bind(...ids)

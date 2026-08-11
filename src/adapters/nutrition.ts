@@ -298,7 +298,7 @@ const schema: TableSchema = {
 export const nutritionAdapter: Adapter<NutritionBody, LogMealInput, EditNutritionInput> = {
 	type: "nutrition-entry",
 	table: "meals",
-	childTables: ["meal_items"],
+	childTables: [{ table: "meal_items", fk: "meal_id" }],
 	logInput: logMealInput,
 	editInput: editNutritionInput,
 	logDescription,

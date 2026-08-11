@@ -1,6 +1,6 @@
 # Two data shapes, one storage mechanism (issue #31)
 
-**Status:** proposal.
+**Status:** in progress — milestone 1 shipped 2026-08-10 in `dfa8ce8`; milestones 2–4 pending.
 
 ## Context
 
@@ -70,22 +70,57 @@ the branching is the evidence.
 **Rejected.** A rewrite of working, tested code across every entry type to erase a distinction
 that reflects a real difference in the data.
 
+## What planning found, and how it changed the order
+
+Two discoveries after the approaches above were weighed. Both are why the shipped order is not
+the C → D one this doc originally proposed.
+
+**Most of the mess was Obsidian residue, not design debt.** The store was markdown files before
+it was D1, and three artifacts survived: `stem` (the filename), `tags` (Obsidian grouping), and
+`meals.calories/protein_g/carbs_g/fat_g` (a stored aggregate, because a markdown file had to
+carry its own summary). Removing them shrinks the event envelope to
+`id, logical_date, logged_at, updated_at, source` — which differs from a daily record's by
+exactly `id` — and **deletes the `derived` field role entirely**, since it existed only for the
+meal totals. The abstraction got simpler because the data model got more honest.
+
+So: **schema first**, then the field spec against the final shape. Designing the abstraction
+around fields about to be deleted would have been wasted work.
+
+**D1 enforces foreign keys.** `store.ts` and `.claude/CLAUDE.md` both claimed it does not. It
+does, including `ON DELETE CASCADE`: inserting an orphan child fails with
+`FOREIGN KEY constraint failed`, and dropping a parent table performs an implicit DELETE that
+empties its children. The first draft of migration 0006 took `meal_items` from 480 to 0 in a dry
+run against a copy of production. Both claims are corrected, and 0006 copies and drops each
+CHILD before its parent, deepest first.
+
 ## Sequencing
 
-**D, delivered as C → D**, so #19 is never blocked on the larger piece.
+### 1. Drop the Obsidian residue — shipped (`dfa8ce8`)
 
-1. **Daily-record module.** Extract from `sleep.ts`: column spec, derived type, column-scoped
-   upsert by date, range read, NULL-dropping. `sleep.ts` becomes a consumer. Unblocks #19 alone.
-2. **Field-spec primitive**, introduced on the diary's fields, where there is no legacy to
-   preserve and the payoff is immediate.
-3. **Adopt in adapters one at a time**, each its own commit, against the test suite added in
-   #15's follow-up work. Stop when the return stops justifying the churn — finishing all four is
-   not a requirement of this issue.
+Migration 0006 recreates the four event tables (SQLite refuses `DROP COLUMN` on an indexed
+column or one named in a `CHECK`). Nutrition totals move to read time. Verified lossless before
+applying: across all 130 meals and all four macros the derived totals reproduce the stored ones
+with a worst gap of **0.000**, NULL semantics included, and live `get_daily_totals` output is
+byte-identical to the pre-migration values.
 
-Steps 2 and 3 are separately shippable; deferring them does not strand step 1.
+### 2. Child tables declare their own foreign key
 
-Explicitly out of scope: making `Envelope` fields optional, changing event storage semantics, and
-touching `store.ts`'s event insert/edit/delete paths.
+`childFk` in `src/store.ts` guesses from the table name — `meal_` prefix → `meal_id`, everything
+else → `mock_id_fk`. `Adapter.childTables` becomes `{ table, fk }[]` and the guess deletes.
+
+### 3. The field spec
+
+One declaration per field drives the log Zod shape, the edit Zod shape (every field
+`.optional()`, drop `editable: false` — mechanical across all four adapters), the TS body type
+via `z.infer`, the column list, header `toRows`/`fromRows`, and `TableSchema`. Adopted vitals →
+bodyweight → nutrition → tcf-mock **header only**; tcf-mock's `tasks` feeds two child tables
+through a composite FK and stays hand-written rather than generalised for one caller.
+
+### 4. Daily records, and one registry
+
+`src/daily-record.ts` extracted from `sleep.ts`: column spec → derived type, column-scoped SQL
+upsert by date, range read, NULL-dropping, clear-with-orphan-delete. Then one registry keyed by
+type, each entry declaring `kind: "event" | "daily"`. This is what unblocks #19.
 
 ## Risks
 
@@ -98,6 +133,9 @@ touching `store.ts`'s event insert/edit/delete paths.
   split and should reopen #31 rather than be absorbed silently.
 - **`childFk` is hardcoded** and currently mis-assigns the FK column for any table outside the
   two known prefixes. It is a latent bug today, not only a blocker for new types.
+- **Dry-run every migration against a copy of the real backup before applying it.** That is what
+  caught the cascade in 0006; a structural review of the SQL would not have. Load
+  `backups/*.sql` into a scratch SQLite file, run the migration, and compare row counts.
 
 ## Verification
 
