@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { DailyRow } from "@/daily-record";
 import { dailyRecord } from "@/daily-record";
 import { definedOnly } from "@/fields";
+import { diaryNight } from "@/logical-date";
 import type { Row, TableSchema } from "@/rows";
 import { inputTextSchema, sleepNightDateSchema } from "@/schema";
 
@@ -75,8 +76,9 @@ export const logSleepDiaryInput = {
 	date: sleepNightDateSchema
 		.optional()
 		.describe(
-			"Wake date (YYYY-MM-DD) of the night being described; defaults to the night that just " +
-				"ended. Pass it explicitly when logging straight after waking before 6am.",
+			"Wake date (YYYY-MM-DD) of the night being described. Worked out from the timestamps in " +
+				"this call, or from the current time when it carries none, so it is needed only for a " +
+				"night neither points at.",
 		),
 	attempted: z
 		.boolean()
@@ -133,6 +135,34 @@ export const logSleepDiaryInput = {
 		.describe("Daytime sleeps. Supplying this REPLACES the stored set"),
 	input_text: inputTextSchema.optional(),
 };
+
+/**
+ * Timestamps that pin a write to a night, most tightly bounding first: being asleep bounds a
+ * night harder than being in bed. `could_have_stopped_at` is deliberately absent — the moment a
+ * delay could have ended can sit hours before bed, or in the afternoon.
+ */
+const NIGHT_ANCHORS = [
+	"attempted_sleep_at",
+	"final_wake_at",
+	"got_into_bed",
+	"out_of_bed_at",
+] as const;
+
+/**
+ * The wake date a write describes: read off a timestamp the write carries, or off the clock when
+ * it carries none. Both go through the same 18:00 anchor in `diaryNight`.
+ *
+ * Preferring the write's own instants matters most in the evening, where the clock alone names
+ * the night about to begin — right for a diary being filled in at bedtime, wrong for one
+ * recalling last night at 7pm. The instant says which night without having to guess.
+ */
+export function nightFor(write: Record<string, unknown>, now: Date = new Date()): string {
+	for (const field of NIGHT_ANCHORS) {
+		const value = write[field];
+		if (typeof value === "string") return diaryNight(new Date(value));
+	}
+	return diaryNight(now);
+}
 
 /** The columns a diary write owns. Everything else on the row is envelope. */
 const OWNED = [...NUMERIC_COLUMNS, ...TEXT_COLUMNS, ...BOOLEAN_COLUMNS] as readonly string[];
