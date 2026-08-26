@@ -4,6 +4,7 @@ import {
 	assertDiaryOrdering,
 	logSleepDiary,
 	logSleepDiaryInput,
+	nightFor,
 	readDiaries,
 	timestampSchema,
 } from "@/sleep-diary";
@@ -39,6 +40,57 @@ function fakeDb(rowsByQuery: Row[][] = []) {
 const upsertOf = (s: Statement[]) => s.find((st) => st.sql.startsWith("INSERT INTO sleep_diary "));
 const assigned = (sql: string) =>
 	(sql.match(/DO UPDATE SET (.*)$/s)?.[1] ?? "").split(",").map((a) => a.trim().split(/\s*=/)[0]);
+
+describe("nightFor — which night a write is about", () => {
+	const at = (iso: string): Date => new Date(iso);
+	const bedtime = at("2026-08-11T23:00:00-04:00");
+	const afternoon = at("2026-08-11T14:00:00-04:00");
+
+	it("uses the clock when the write carries no timestamp", () => {
+		expect(nightFor({ attempted: true }, bedtime)).toBe("2026-08-12");
+		expect(nightFor({ attempted: true }, afternoon)).toBe("2026-08-11");
+	});
+
+	it("logging at bedtime names the night about to begin, not the one that ended", () => {
+		expect(nightFor({ attempted: true, got_into_bed: "2026-08-11T23:47:00-04:00" }, bedtime)).toBe(
+			"2026-08-12",
+		);
+	});
+
+	it("filling the diary in past midnight stays on the same night", () => {
+		const pastMidnight = at("2026-08-12T00:12:00-04:00");
+		expect(nightFor({ attempted: true }, pastMidnight)).toBe("2026-08-12");
+	});
+
+	// The clock alone would say the night about to begin; the instant says otherwise.
+	it("prefers the write's own instant over the clock when they disagree", () => {
+		const write = { attempted: true, got_into_bed: "2026-08-10T23:30:00-04:00" };
+		expect(nightFor(write, bedtime)).toBe("2026-08-11");
+		expect(nightFor({ attempted: true }, bedtime)).toBe("2026-08-12");
+	});
+
+	it("reads a morning-only write off its wake timestamp", () => {
+		const evening = at("2026-08-11T20:00:00-04:00");
+		expect(nightFor({ attempted: true, out_of_bed_at: "2026-08-11T08:20:00-04:00" }, evening)).toBe(
+			"2026-08-11",
+		);
+	});
+
+	it("takes the sleep attempt over looser bounds when both are present", () => {
+		const write = {
+			attempted: true,
+			got_into_bed: "2026-08-11T17:30:00-04:00",
+			attempted_sleep_at: "2026-08-11T23:10:00-04:00",
+		};
+		expect(nightFor(write, afternoon)).toBe("2026-08-12");
+	});
+
+	// An evening that could have ended hours before bed would drag the night back a day.
+	it("ignores could_have_stopped_at", () => {
+		const write = { attempted: true, could_have_stopped_at: "2026-08-11T16:00:00-04:00" };
+		expect(nightFor(write, bedtime)).toBe("2026-08-12");
+	});
+});
 
 describe("a minimal diary", () => {
 	it("stores with attempted alone", async () => {

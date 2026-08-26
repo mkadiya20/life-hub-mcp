@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastCompletedNight, logicalDate, logicalTimeStamp, melatoninNight } from "@/logical-date";
+import { diaryNight, logicalDate, logicalTimeStamp, melatoninNight } from "@/logical-date";
 
 // Toronto wall-clock times, written with the offset in effect on that date: -04:00 EDT,
 // -05:00 EST. DST in 2026 runs 03-08 to 11-01.
@@ -70,26 +70,53 @@ describe("logicalTimeStamp", () => {
 	});
 });
 
-describe("lastCompletedNight — the night a diary describes by default", () => {
-	// Returns logicalDate() deliberately: the 6am day you are in began at the wake date of the
-	// night before it, so the two name the same night. These pin that, not the implementation.
-	it("names this morning's night once the day is under way", () => {
-		expect(lastCompletedNight(at("2026-08-11T09:00:00-04:00"))).toBe("2026-08-11");
+describe("diaryNight — the night a wake-dated instant belongs to", () => {
+	it("names the night that ended this morning, when logged during the day", () => {
+		expect(diaryNight(at("2026-08-11T09:00:00-04:00"))).toBe("2026-08-11");
+		expect(diaryNight(at("2026-08-11T14:00:00-04:00"))).toBe("2026-08-11");
+		expect(diaryNight(at("2026-08-11T17:59:59-04:00"))).toBe("2026-08-11");
 	});
 
-	it("still names it late that evening", () => {
-		expect(lastCompletedNight(at("2026-08-11T23:00:00-04:00"))).toBe("2026-08-11");
+	it("switches to the night about to begin at 6pm", () => {
+		expect(diaryNight(at("2026-08-11T18:00:00-04:00"))).toBe("2026-08-12");
+		expect(diaryNight(at("2026-08-11T23:00:00-04:00"))).toBe("2026-08-12");
 	});
 
-	it("names yesterday's night while still awake after midnight", () => {
-		// 2am and not yet asleep: the most recent completed night ended yesterday morning.
-		expect(lastCompletedNight(at("2026-08-11T02:00:00-04:00"))).toBe("2026-08-10");
+	it("keeps a post-midnight instant on the night it is inside", () => {
+		expect(diaryNight(at("2026-08-12T00:12:00-04:00"))).toBe("2026-08-12");
 	});
 
-	it("is NOT the night melatonin would be logged against", () => {
-		// melatoninNight looks forward to the night beginning; this looks back at the one that
-		// ended. Conflating them is the #7 bug in either direction.
+	it("gives an 11pm and a 12:30am log the same night", () => {
+		expect(diaryNight(at("2026-08-12T00:30:00-04:00"))).toBe(
+			diaryNight(at("2026-08-11T23:00:00-04:00")),
+		);
+	});
+
+	// Still awake at 3am and woke early at 5am read differently and name the same wake date:
+	// one will end its sleep today, the other already has.
+	it("names today before 6am, under either reading of those hours", () => {
+		expect(diaryNight(at("2026-08-12T03:00:00-04:00"))).toBe("2026-08-12");
+		expect(diaryNight(at("2026-08-12T05:00:00-04:00"))).toBe("2026-08-12");
+		expect(diaryNight(at("2026-08-12T06:00:00-04:00"))).toBe("2026-08-12");
+	});
+
+	it("is not the 6am rule — they disagree all evening", () => {
 		const evening = at("2026-08-11T23:00:00-04:00");
-		expect(lastCompletedNight(evening)).not.toBe(melatoninNight(evening));
+		expect(logicalDate(evening)).toBe("2026-08-11");
+		expect(diaryNight(evening)).toBe("2026-08-12");
+	});
+
+	it("never names a night past the future guard, at any hour", () => {
+		for (const hour of ["00", "05", "06", "12", "17", "18", "23"]) {
+			const instant = at(`2026-08-11T${hour}:30:00-04:00`);
+			expect(diaryNight(instant) <= melatoninNight(instant)).toBe(true);
+		}
+	});
+
+	it("rolls over month, year and DST boundaries", () => {
+		expect(diaryNight(at("2026-07-31T23:00:00-04:00"))).toBe("2026-08-01");
+		expect(diaryNight(at("2026-12-31T23:00:00-05:00"))).toBe("2027-01-01");
+		expect(diaryNight(at("2026-03-07T23:00:00-05:00"))).toBe("2026-03-08");
+		expect(diaryNight(at("2026-10-31T23:00:00-04:00"))).toBe("2026-11-01");
 	});
 });

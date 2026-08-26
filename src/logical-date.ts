@@ -8,6 +8,7 @@
 
 export const TIMEZONE = "America/Toronto";
 const DAY_START_HOUR = 6;
+const NIGHT_ANCHOR_HOUR = 18;
 
 interface WallClock {
 	year: number;
@@ -89,19 +90,24 @@ export function melatoninNight(instant: Date = new Date()): string {
 }
 
 /**
- * Wake date of the night that most recently ended — the default night a sleep diary describes.
+ * Wake date of the night an instant belongs to — the key into `sleep` and `sleep_diary`, which
+ * are keyed by the morning a night ended.
  *
- * This returns `logicalDate()` and that is deliberate, not the 6am rule leaking into wake-dated
- * data. The two coincide: the 6am day you are currently in began at the wake date of the night
- * before it. At 9am, 11pm and 2am alike, `logicalDate()` names the night that just finished.
+ * Anchored at 18:00 Toronto, the same anchor `bedtime_offset_min` uses on the Garmin side: from
+ * 6pm you are inside the night that ends tomorrow, and every earlier hour still belongs to the
+ * night that ended this morning.
  *
- * The exception is waking BEFORE 6am, where "still awake from yesterday" and "woke early" want
- * different answers and nothing in the clock distinguishes them. Recorded sleep onset runs
- * 02:00–05:00, so that window is almost always the former. Pass an explicit date when logging
- * straight after an early wake.
+ * One rule serves both callers. Applied to `now` it names the night a diary written now is
+ * about; applied to one of that night's own timestamps it names the night the timestamp falls
+ * in, so a write carrying an instant needs no inference from the clock at all.
+ *
+ * The hours before 6am read two ways and both give today. "Still awake at 3am" will end its
+ * sleep today; "woke early at 5am" already did.
  */
-export function lastCompletedNight(instant: Date = new Date()): string {
-	return logicalDate(instant);
+export function diaryNight(instant: Date = new Date()): string {
+	const wall = toTorontoWallClock(instant);
+	const today = formatCalendarDate(wall.year, wall.month, wall.day);
+	return wall.hour >= NIGHT_ANCHOR_HOUR ? nextCalendarDate(today) : today;
 }
 
 /**

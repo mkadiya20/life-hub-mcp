@@ -7,7 +7,7 @@ import { type MockSection, mockStats, type TcfMockEntry } from "@/adapters/tcf-m
 import { GitHubHandler } from "@/auth/github-handler";
 import type { Props } from "@/auth/oauth-utils";
 import { createEntry, type Entry } from "@/entry";
-import { lastCompletedNight, melatoninNight } from "@/logical-date";
+import { melatoninNight } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema } from "@/schema";
 import {
@@ -17,7 +17,7 @@ import {
 	logMelatoninInput,
 	sleepWindowWarnings,
 } from "@/sleep";
-import { logSleepDiary, logSleepDiaryInput } from "@/sleep-diary";
+import { logSleepDiary, logSleepDiaryInput, nightFor } from "@/sleep-diary";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
 
 const json = (data: unknown) => ({
@@ -260,16 +260,19 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"failed, which Garmin records identically (as nothing at all). Log it even when you " +
 					"know nothing else; a partial diary beats none. Calling again for the same night " +
 					"updates only the fields you name and leaves the rest, so the entry can be filled in " +
-					"across the day. `date` is the night's WAKE date — the morning it ended — and defaults " +
-					"to the night that just ended; pass it explicitly when logging right after waking " +
-					"before 6am. Timestamps need their UTC offset (2026-08-10T23:47:00-04:00), because a " +
-					"night crosses midnight. Log whatever the user actually said and leave the rest out; the " +
+					"across the day. `date` is the night's WAKE date — the morning it ended — and is worked " +
+					"out from the timestamps you pass, falling back to the current time when you pass " +
+					"none, so logging at bedtime and logging after waking both land on the right night " +
+					"without being told. Pass `date` only when the user names a night neither the " +
+					"timestamps nor the clock point at. Timestamps need their UTC offset " +
+					"(2026-08-10T23:47:00-04:00), because a night crosses midnight. " +
+					"Log whatever the user actually said and leave the rest out; the " +
 					"fields are here to be filled in over time, not asked for. Supplying `returns_to_bed` " +
 					"or `naps` REPLACES the stored set for that night rather than appending.",
 				inputSchema: logSleepDiaryInput,
 			},
 			async ({ date, returns_to_bed, naps, ...write }) => {
-				const day = date ?? lastCompletedNight();
+				const day = date ?? nightFor(write);
 				// The tool names the arrays for the caller; storage names them by `kind`.
 				const intervals = {
 					...(returns_to_bed && { return_to_bed: returns_to_bed }),
