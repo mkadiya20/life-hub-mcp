@@ -32,8 +32,8 @@ the D1 database:
 - **Events** — many per day, ULID identity, header + child tables, dispatched through the adapter
   registry (`src/registry.ts`). Adding one = an adapter file + a registry row.
 - **Daily records** — at most one row per `logical_date`, which IS the identity, accreted over
-  time. Built on `src/daily-record.ts`, which supplies column-scoped upsert-by-date, range reads
-  and NULL-dropping. `sleep` is the current one.
+  time. Built on `src/daily-record.ts`, which supplies column-scoped upsert-by-date, range reads,
+  NULL-dropping, column-scoped clear and delete-by-date. `sleep` and `sleep_diary` are the two.
 
 Both describe their fields the same way (`src/fields.ts` for events, the column lists for daily
 records) and both appear in `src/catalog.ts`, which is the one list of what Life Hub stores.
@@ -84,9 +84,11 @@ Writes are typed per entry type; reads are generic.
 | `get_entries` | generic, date-range, optional type filter |
 | `get_daily_totals` | nutrition rollups |
 | `get_sleep_summary` | nightly sleep rows + diary, wake-dated; unions both tables so diary-only nights appear |
-| `log_sleep_diary` | wake-dated behavioural record; `attempted` required, everything else accretes |
+| `log_sleep_diary` | wake-dated behavioural record; `attempted` required to open a night, everything else accretes |
+| `clear_sleep_diary` | nulls named diary fields; `attempted` is not among them |
+| `delete_sleep_diary` | drops a diary night and its intervals; leaves the `sleep` row alone |
 | `get_mock_stats` | |
-| `delete_entry` | generic, by ULID — adapter-registry types only, so never sleep |
+| `delete_entry` | generic, by ULID — adapter-registry types only, so neither sleep nor the diary |
 
 Access is fail-closed: an authenticated but unlisted GitHub user gets no tools at all.
 

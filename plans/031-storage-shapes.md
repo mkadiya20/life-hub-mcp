@@ -1,6 +1,6 @@
 # Two data shapes, one storage mechanism (issue #31)
 
-**Status:** in progress — milestone 1 shipped 2026-08-10 in `dfa8ce8`; milestones 2–4 pending.
+**Status:** record — shipped across `dfa8ce8`, `87904fd`, `6ec59e8` and `88a5e7e`; issue #31 closed.
 
 ## Context
 
