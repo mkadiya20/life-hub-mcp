@@ -110,6 +110,29 @@ export function diaryNight(instant: Date = new Date()): string {
 	return wall.hour >= NIGHT_ANCHOR_HOUR ? nextCalendarDate(today) : today;
 }
 
+export interface TorontoClock {
+	/** Calendar date in Toronto — the wall date, NOT the 6am logical date. */
+	date: string;
+	/** Hour, 0–23. */
+	hour: number;
+	/** Day of week, 0 = Sunday. */
+	weekday: number;
+}
+
+/**
+ * What time it is in Toronto. Scheduling reads this rather than a UTC cron expression, because a
+ * fixed expression names a different local hour either side of a DST switch.
+ */
+export function torontoClock(instant: Date = new Date()): TorontoClock {
+	const wall = toTorontoWallClock(instant);
+	return {
+		date: formatCalendarDate(wall.year, wall.month, wall.day),
+		hour: wall.hour,
+		// Calendar math only, no timezone: the date is already Toronto's.
+		weekday: new Date(Date.UTC(wall.year, wall.month - 1, wall.day)).getUTCDay(),
+	};
+}
+
 /**
  * HHMMSS in Toronto wall-clock time — the real logging time, NOT shifted by the 6am rule.
  * A 12:30am log keeps "003000" even though its logical date is the previous day.

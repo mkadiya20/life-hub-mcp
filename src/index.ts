@@ -8,6 +8,7 @@ import { GitHubHandler } from "@/auth/github-handler";
 import type { Props } from "@/auth/oauth-utils";
 import { createEntry, type Entry } from "@/entry";
 import { diaryNight, melatoninNight } from "@/logical-date";
+import { runDueNudges } from "@/nudges";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema, sleepNightDateSchema } from "@/schema";
 import {
@@ -343,7 +344,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 	}
 }
 
-export default new OAuthProvider({
+const provider = new OAuthProvider({
 	apiHandler: MyMCP.serve("/mcp") as never,
 	apiRoute: "/mcp",
 	authorizeEndpoint: "/authorize",
@@ -351,3 +352,20 @@ export default new OAuthProvider({
 	defaultHandler: GitHubHandler as never,
 	tokenEndpoint: "/token",
 });
+
+/**
+ * `OAuthProvider` implements `fetch` and nothing else, so a Cron Trigger cannot attach to it
+ * directly. Wrapping it leaves the OAuth surface untouched and gives `scheduled` somewhere to
+ * live.
+ *
+ * The cron runs hourly and the nudges decide for themselves whether they are due, because a cron
+ * expression is UTC and would name a different Toronto hour either side of a DST switch.
+ */
+export default {
+	fetch: (request, env, ctx) => provider.fetch(request, env, ctx),
+
+	async scheduled(_event, env, _ctx) {
+		const sent = await runDueNudges(env);
+		if (sent.length > 0) console.log(`Nudges sent: ${sent.join(", ")}`);
+	},
+} satisfies ExportedHandler<Env>;

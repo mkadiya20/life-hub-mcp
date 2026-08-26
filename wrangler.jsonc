@@ -39,6 +39,11 @@
 			"id": "1df9825c38fa4551b034fc5beb205874",
 		},
 	],
+	"triggers": {
+		// Hourly, because the nudges gate on Toronto wall-clock rather than on this expression:
+		// a fixed UTC hour names a different local hour either side of a DST switch.
+		"crons": ["0 * * * *"],
+	},
 	"observability": {
 		"enabled": true,
 	},
