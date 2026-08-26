@@ -7,7 +7,7 @@ import { type MockSection, mockStats, type TcfMockEntry } from "@/adapters/tcf-m
 import { GitHubHandler } from "@/auth/github-handler";
 import type { Props } from "@/auth/oauth-utils";
 import { createEntry, type Entry } from "@/entry";
-import { diaryNight, melatoninNight } from "@/logical-date";
+import { melatoninNight } from "@/logical-date";
 import { runDueNudges } from "@/nudges";
 import { type AnyAdapter, adapter } from "@/registry";
 import { dateSchema, sleepNightDateSchema } from "@/schema";
@@ -19,7 +19,7 @@ import {
 	sleepWindowWarnings,
 } from "@/sleep";
 import {
-	CLEARABLE_COLUMNS,
+	CLEARABLE_FIELDS,
 	clearSleepDiary,
 	deleteSleepDiary,
 	logSleepDiary,
@@ -197,7 +197,9 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"comparable, so compare within a window rather than averaging across the change. A night may " +
 					"also carry a `diary`: the behavioural record the watch cannot see. A night present with " +
 					"a diary but no watch fields is a night sleep was attempted and never achieved — that is " +
-					"data, not a gap.",
+					"data, not a gap — UNLESS it carries `awaiting_sync`, which means the Garmin sync may " +
+					"still fill it in and the night should not yet be read as sleepless. A diary logged " +
+					"this morning normally looks like this.",
 				inputSchema: {
 					start_date: dateSchema,
 					end_date: dateSchema,
@@ -303,20 +305,22 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"this when a value was wrong rather than merely incomplete — writing to a diary can " +
 					"only set fields, so this is the only way to take one back. `attempted` cannot be " +
 					"cleared, because a diary night without it records nothing the watch does not; drop " +
-					"the whole night with `delete_sleep_diary` instead. Reports `absent` when the night held " +
+					"the whole night with `delete_sleep_diary` instead. `returns_to_bed` and `naps` can be " +
+					"named here too, which removes them outright. Reports `absent` when the night held " +
 					"none of the named fields.",
 				inputSchema: {
 					date: sleepNightDateSchema
 						.optional()
 						.describe("Wake date (YYYY-MM-DD); defaults to the night now in progress"),
 					fields: z
-						.array(z.enum(CLEARABLE_COLUMNS))
+						.array(z.enum(CLEARABLE_FIELDS))
 						.min(1)
 						.describe("Which fields to remove from the night"),
 				},
 			},
 			async ({ date, fields }) => {
-				const day = date ?? diaryNight();
+				// Same night rule as writing: clearing daytime_rating at 9pm means last night.
+				const day = date ?? nightFor(Object.fromEntries(fields.map((f) => [f, true])));
 				return json({
 					logical_date: day,
 					fields,

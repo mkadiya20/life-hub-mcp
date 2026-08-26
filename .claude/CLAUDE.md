@@ -83,9 +83,9 @@ Writes are typed per entry type; reads are generic.
 | `log_melatonin` / `clear_melatonin` | write and clear ONLY the `sleep.melatonin_*` columns (see two-writer rule) |
 | `get_entries` | generic, date-range, optional type filter |
 | `get_daily_totals` | nutrition rollups |
-| `get_sleep_summary` | nightly sleep rows + diary, wake-dated; unions both tables so diary-only nights appear |
+| `get_sleep_summary` | nightly sleep rows + diary, wake-dated; unions both tables so diary-only nights appear. `awaiting_sync` marks a diary-only night the sync can still fill |
 | `log_sleep_diary` | wake-dated behavioural record; `attempted` required to open a night, everything else accretes |
-| `clear_sleep_diary` | nulls named diary fields; `attempted` is not among them |
+| `clear_sleep_diary` | nulls named diary fields and drops named interval kinds; `attempted` is not among them |
 | `delete_sleep_diary` | drops a diary night and its intervals; leaves the `sleep` row alone |
 | `get_mock_stats` | |
 | `delete_entry` | generic, by ULID — adapter-registry types only, so neither sleep nor the diary |
@@ -100,6 +100,13 @@ Access is fail-closed: an authenticated but unlisted GitHub user gets no tools a
   the *previous* calendar date. Applies only to implicit "now" — an explicit date is used
   verbatim.
 - **Sleep: wake-date.** The Toronto calendar date the main sleep block *ended*.
+
+  A diary write with no explicit date and no timestamp to read one off has to pick between two
+  readings of the evening, and the fields it carries decide. Anything only knowable after the
+  night — `daytime_rating`, `est_awake_minutes`, `remembered_awakenings`,
+  `est_onset_latency_min` — names the night that ended this morning; everything else names the
+  night about to begin. Both `log_sleep_diary` and `clear_sleep_diary` go through `nightFor`,
+  so the rule is stated once.
 
 Both convert via the IANA `America/Toronto` zone, never a hardcoded −5/−4 offset (DST switches
 at 2am, inside the 6am window). Because both use Toronto, they still join on `logical_date`.

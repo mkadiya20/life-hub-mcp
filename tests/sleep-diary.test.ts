@@ -4,6 +4,7 @@ import {
 	assertAttemptedConsistent,
 	assertDiaryOrdering,
 	CLEARABLE_COLUMNS,
+	CLEARABLE_FIELDS,
 	clearSleepDiary,
 	deleteSleepDiary,
 	logSleepDiary,
@@ -582,5 +583,82 @@ describe("deleting a night", () => {
 	it("reports absent for a night with no diary", async () => {
 		const { db } = fakeDbChanging(0);
 		expect(await deleteSleepDiary(db, "2026-08-11")).toBe("absent");
+	});
+});
+
+describe("a write that can only be looking back names the night that ended", () => {
+	const evening = new Date("2026-08-25T21:00:00-04:00");
+
+	// The evening default reads as the night about to begin, which is right at bedtime and wrong
+	// for rating the day that just happened.
+	it("files an evening daytime_rating against last night, not tonight", () => {
+		expect(nightFor({ daytime_rating: 3 }, evening)).toBe("2026-08-25");
+	});
+
+	it("does the same for the other fields only knowable afterwards", () => {
+		for (const field of ["est_awake_minutes", "remembered_awakenings", "est_onset_latency_min"]) {
+			expect(nightFor({ [field]: 4 }, evening)).toBe("2026-08-25");
+		}
+	});
+
+	it("leaves attempted on the evening rule, since it can mean tonight", () => {
+		expect(nightFor({ attempted: true }, evening)).toBe("2026-08-26");
+	});
+
+	// Ambiguous at 9pm — tonight or last night read equally — so it keeps the default.
+	it("leaves delay_reason on the evening rule", () => {
+		expect(nightFor({ delay_reason: "phone" }, evening)).toBe("2026-08-26");
+	});
+
+	it("changes nothing during the day, where both rules agree", () => {
+		const afternoon = new Date("2026-08-26T14:00:00-04:00");
+		expect(nightFor({ daytime_rating: 3 }, afternoon)).toBe("2026-08-26");
+		expect(nightFor({ attempted: true }, afternoon)).toBe("2026-08-26");
+	});
+
+	it("still lets a timestamp win over either rule", () => {
+		const write = { daytime_rating: 3, got_into_bed: "2026-08-25T23:30:00-04:00" };
+		expect(nightFor(write, evening)).toBe("2026-08-26");
+	});
+});
+
+describe("removal has one answer", () => {
+	it("offers the interval arrays alongside the columns", () => {
+		expect(CLEARABLE_FIELDS).toContain("naps");
+		expect(CLEARABLE_FIELDS).toContain("returns_to_bed");
+		expect(CLEARABLE_FIELDS).not.toContain("attempted");
+		for (const column of CLEARABLE_COLUMNS) expect(CLEARABLE_FIELDS).toContain(column);
+	});
+
+	it("deletes an interval kind rather than rejecting the field", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		expect(await clearSleepDiary(db, "2026-08-11", ["naps"])).toBe("cleared");
+
+		expect(statements).toHaveLength(1);
+		expect(statements[0].sql).toContain("DELETE FROM sleep_diary_intervals");
+		expect(statements[0].params).toEqual(["2026-08-11", "nap"]);
+	});
+
+	it("maps returns_to_bed to the kind it is stored under", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		await clearSleepDiary(db, "2026-08-11", ["returns_to_bed"]);
+		expect(statements[0].params).toEqual(["2026-08-11", "return_to_bed"]);
+	});
+
+	it("handles columns and intervals in one call", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		expect(await clearSleepDiary(db, "2026-08-11", ["naps", "daytime_rating"])).toBe("cleared");
+
+		expect(statements.some((st) => st.sql.startsWith("DELETE FROM sleep_diary_intervals"))).toBe(
+			true,
+		);
+		const update = statements.find((st) => st.sql.startsWith("UPDATE sleep_diary"));
+		expect(update?.sql).toContain("daytime_rating = NULL");
+		expect(update?.sql).not.toContain("naps");
+	});
+
+	it("reports absent when the night had no such intervals", async () => {
+		const { db } = fakeDbChanging(0);
+		expect(await clearSleepDiary(db, "2026-08-11", ["naps"])).toBe("absent");
 	});
 });

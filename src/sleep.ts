@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import type { ClearOutcome, DailyRow } from "@/daily-record";
+import { torontoClock } from "@/logical-date";
 import { dailyRecord } from "@/daily-record";
 import type { Row, TableSchema } from "@/rows";
 import type { SleepDiary } from "@/sleep-diary";
@@ -110,7 +111,7 @@ export function sleepWindowWarnings(startDate: string, endDate: string): string[
 export type SleepNight = DailyRow<
 	(typeof NUMERIC_COLUMNS)[number],
 	(typeof TEXT_COLUMNS)[number]
-> & { configured_sleep_window: string; diary?: SleepDiary };
+> & { configured_sleep_window: string; diary?: SleepDiary; awaiting_sync?: true };
 
 /**
  * Row -> night. A NULL column is left OFF the object rather than emitted as null, so a night
@@ -121,6 +122,24 @@ export function sleepNightFromRow(row: Row): SleepNight {
 	return { ...night, configured_sleep_window: sleepWindowFor(night.logical_date) };
 }
 
+/**
+ * Nights the Garmin sync may still fill in. It re-fetches a trailing window on every run
+ * (`--backfill 3` in `.github/workflows/garmin-sync.yml`), so a night younger than this has not
+ * had the sync's final answer yet.
+ *
+ * Keep in step with that flag. Reading it too small calls a night empty before the sync has
+ * finished with it, which is the one mistake this exists to prevent.
+ */
+const BACKFILL_NIGHTS = 3;
+
+/** Whether the sync still has attempts left at a wake date. */
+function awaitingSync(date: string, today: string): boolean {
+	const night = Date.parse(`${date}T00:00:00Z`);
+	const now = Date.parse(`${today}T00:00:00Z`);
+	if (Number.isNaN(night) || Number.isNaN(now)) return false;
+	return (now - night) / 86_400_000 < BACKFILL_NIGHTS;
+}
+
 /** Nights whose logical (wake) date is in [startDate, endDate] inclusive, oldest first. */
 /**
  * Nights in [startDate, endDate] inclusive, oldest first, each with its diary where one exists.
@@ -128,11 +147,17 @@ export function sleepNightFromRow(row: Row): SleepNight {
  * The union matters: a night sleep was never achieved has NO `sleep` row, and that is precisely
  * the night the diary's `attempted` records. Driving this off the `sleep` table alone would hide
  * exactly the nights worth looking at.
+ *
+ * A diary night with no `sleep` row is marked `awaiting_sync` while the sync could still fill it.
+ * Without that mark the night sleep was never achieved and the night logged before this morning's
+ * sync ran are the same shape — and the first is the diary's most valuable signal while the
+ * second is routine.
  */
 export async function getSleepSummary(
 	db: D1Database,
 	startDate: string,
 	endDate: string,
+	now: Date = new Date(),
 ): Promise<SleepNight[]> {
 	const [rows, diaries] = await Promise.all([
 		sleepRecord.readRange(db, startDate, endDate),
@@ -144,10 +169,13 @@ export async function getSleepSummary(
 		const night = sleepNightFromRow(row);
 		nights.set(night.logical_date, night);
 	}
+	const today = torontoClock(now).date;
 	for (const [date, diary] of diaries) {
-		const night = nights.get(date) ?? {
+		const measured = nights.get(date);
+		const night: SleepNight = measured ?? {
 			logical_date: date,
 			configured_sleep_window: sleepWindowFor(date),
+			...(awaitingSync(date, today) && { awaiting_sync: true as const }),
 		};
 		nights.set(date, { ...night, diary });
 	}
