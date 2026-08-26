@@ -7,9 +7,9 @@ import { type MockSection, mockStats, type TcfMockEntry } from "@/adapters/tcf-m
 import { GitHubHandler } from "@/auth/github-handler";
 import type { Props } from "@/auth/oauth-utils";
 import { createEntry, type Entry } from "@/entry";
-import { melatoninNight } from "@/logical-date";
+import { diaryNight, melatoninNight } from "@/logical-date";
 import { type AnyAdapter, adapter } from "@/registry";
-import { dateSchema } from "@/schema";
+import { dateSchema, sleepNightDateSchema } from "@/schema";
 import {
 	clearMelatonin,
 	getSleepSummary,
@@ -17,7 +17,14 @@ import {
 	logMelatoninInput,
 	sleepWindowWarnings,
 } from "@/sleep";
-import { logSleepDiary, logSleepDiaryInput, nightFor } from "@/sleep-diary";
+import {
+	CLEARABLE_COLUMNS,
+	clearSleepDiary,
+	deleteSleepDiary,
+	logSleepDiary,
+	logSleepDiaryInput,
+	nightFor,
+} from "@/sleep-diary";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
 
 const json = (data: unknown) => ({
@@ -257,8 +264,10 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"Record what actually happened around a night's sleep — the behavioural side the " +
 					"watch cannot observe. `attempted` is the only required field and the most important " +
 					"one: it separates a night spent awake by choice from a night sleep was tried and " +
-					"failed, which Garmin records identically (as nothing at all). Log it even when you " +
-					"know nothing else; a partial diary beats none. Calling again for the same night " +
+					"failed, which Garmin records identically (as nothing at all). It is required for a " +
+					"night with no diary yet and optional afterwards, so a later write does not have to " +
+					"guess at it. Log the night even when you know nothing else; a partial diary beats " +
+					"none. Calling again for the same night " +
 					"updates only the fields you name and leaves the rest, so the entry can be filled in " +
 					"across the day. `date` is the night's WAKE date — the morning it ended — and is worked " +
 					"out from the timestamps you pass, falling back to the current time when you pass " +
@@ -268,7 +277,9 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"(2026-08-10T23:47:00-04:00), because a night crosses midnight. " +
 					"Log whatever the user actually said and leave the rest out; the " +
 					"fields are here to be filled in over time, not asked for. Supplying `returns_to_bed` " +
-					"or `naps` REPLACES the stored set for that night rather than appending.",
+					"or `naps` REPLACES the stored set for that night rather than appending; pass an empty " +
+					"array to clear one. To remove any other field use `clear_sleep_diary`, and to drop " +
+					"a night altogether use `delete_sleep_diary`.",
 				inputSchema: logSleepDiaryInput,
 			},
 			async ({ date, returns_to_bed, naps, ...write }) => {
@@ -281,6 +292,53 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				await logSleepDiary(this.db, day, write, intervals);
 				return json({ logical_date: day, ...write, returns_to_bed, naps });
 			},
+		);
+
+		this.server.registerTool(
+			"clear_sleep_diary",
+			{
+				description:
+					"Remove fields from a night's sleep diary, leaving everything else in it alone. Use " +
+					"this when a value was wrong rather than merely incomplete — writing to a diary can " +
+					"only set fields, so this is the only way to take one back. `attempted` cannot be " +
+					"cleared, because a diary night without it records nothing the watch does not; drop " +
+					"the whole night with `delete_sleep_diary` instead. Reports `absent` when the night held " +
+					"none of the named fields.",
+				inputSchema: {
+					date: sleepNightDateSchema
+						.optional()
+						.describe("Wake date (YYYY-MM-DD); defaults to the night now in progress"),
+					fields: z
+						.array(z.enum(CLEARABLE_COLUMNS))
+						.min(1)
+						.describe("Which fields to remove from the night"),
+				},
+			},
+			async ({ date, fields }) => {
+				const day = date ?? diaryNight();
+				return json({
+					logical_date: day,
+					fields,
+					outcome: await clearSleepDiary(this.db, day, fields),
+				});
+			},
+		);
+
+		this.server.registerTool(
+			"delete_sleep_diary",
+			{
+				description:
+					"Delete a night's sleep diary entirely, including its returns to bed and naps. Use " +
+					"this for a night logged against the wrong date, or one whose `attempted` was wrong " +
+					"— `attempted` cannot be cleared on its own. The Garmin-measured `sleep` row for the " +
+					"same night is a separate record and is not touched. `date` is required: this drops " +
+					"a whole night, so it should never be inferred from the clock.",
+				inputSchema: {
+					date: sleepNightDateSchema.describe("Wake date (YYYY-MM-DD) of the night to delete"),
+				},
+			},
+			async ({ date }) =>
+				json({ logical_date: date, outcome: await deleteSleepDiary(this.db, date) }),
 		);
 	}
 }

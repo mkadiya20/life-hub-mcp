@@ -82,9 +82,12 @@ export const logSleepDiaryInput = {
 		),
 	attempted: z
 		.boolean()
+		.optional()
 		.describe(
 			"Was sleep actually attempted? false means the night was spent awake without trying — " +
-				"the one thing the watch cannot tell from a night it simply failed to measure.",
+				"the one thing the watch cannot tell from a night it simply failed to measure. " +
+				"Required for a night with nothing stored yet; omit it when adding to a night that " +
+				"already has a diary, rather than restating a value you would be guessing at.",
 		),
 	got_into_bed: timestampSchema.optional().describe("When the user got into bed"),
 	attempted_sleep_at: timestampSchema
@@ -168,7 +171,7 @@ export function nightFor(write: Record<string, unknown>, now: Date = new Date())
 const OWNED = [...NUMERIC_COLUMNS, ...TEXT_COLUMNS, ...BOOLEAN_COLUMNS] as readonly string[];
 
 export interface DiaryWrite {
-	attempted: boolean;
+	attempted?: boolean;
 	[field: string]: unknown;
 }
 
@@ -214,6 +217,25 @@ export function assertDiaryOrdering(diary: Record<string, unknown>): void {
 	}
 }
 
+/**
+ * A night nobody tried to sleep on cannot carry the moment the attempt began.
+ *
+ * Judged against the merged record like ordering is, so flipping `attempted` to false is checked
+ * against a timestamp already stored rather than only against the call. The error names the way
+ * out, because the two writes have to happen in one order: clear the timestamp, then say the
+ * attempt never happened.
+ *
+ * Only `attempted_sleep_at` is forbidden. Lying awake all night without trying to sleep is a real
+ * night, so `est_awake_minutes`, `remembered_awakenings` and `final_wake_at` stay legal.
+ */
+export function assertAttemptedConsistent(diary: Record<string, unknown>): void {
+	if (diary.attempted === false && typeof diary.attempted_sleep_at === "string") {
+		throw new Error(
+			"attempted is false but attempted_sleep_at is set — clear attempted_sleep_at first",
+		);
+	}
+}
+
 function assertIntervals(intervals: Partial<Record<IntervalKind, DiaryInterval[]>>): void {
 	for (const [kind, list] of Object.entries(intervals)) {
 		for (const { start_at, end_at } of list ?? []) {
@@ -241,7 +263,12 @@ export async function logSleepDiary(
 
 	// Merge over what is already stored before judging order — see assertDiaryOrdering.
 	const stored = (await readDiaries(db, date, date)).get(date);
-	assertDiaryOrdering({ ...stored, ...definedOnly(write) });
+	if (stored === undefined && write.attempted === undefined) {
+		throw new Error(`${date} has no diary yet, so this write must say whether sleep was attempted`);
+	}
+	const merged = { ...stored, ...definedOnly(write) };
+	assertDiaryOrdering(merged);
+	assertAttemptedConsistent(merged);
 
 	const values: Record<string, unknown> = { updated_at: new Date().toISOString() };
 	for (const field of OWNED) {
@@ -309,6 +336,41 @@ export async function readDiaries(
 		});
 	}
 	return byDate;
+}
+
+/**
+ * Columns `clear_sleep_diary` may null.
+ *
+ * `attempted` is not among them and cannot be: it is NOT NULL, and it is the row's reason to
+ * exist — a diary night without it records nothing `sleep` does not already record. Deleting the
+ * night is how it gets undone.
+ */
+export const CLEARABLE_COLUMNS = [...NUMERIC_COLUMNS, ...TEXT_COLUMNS] as const;
+
+export type DiaryClearOutcome = "cleared" | "absent";
+
+/**
+ * Null the named fields for one night, leaving the rest of the record alone.
+ *
+ * Nothing is re-validated afterwards: every rule the diary has forbids a combination of present
+ * values, so removing values can only ever satisfy more of them.
+ */
+export async function clearSleepDiary(
+	db: D1Database,
+	date: string,
+	fields: readonly string[],
+): Promise<DiaryClearOutcome> {
+	// No `orphanWhen`, so the row is never dropped here and `removed` cannot come back.
+	const outcome = await diaryRecord.clear(db, date, { columns: fields });
+	return outcome === "absent" ? "absent" : "cleared";
+}
+
+/** Remove a night entirely. Its intervals go too, cascaded by D1; `sleep` is a separate table. */
+export async function deleteSleepDiary(
+	db: D1Database,
+	date: string,
+): Promise<"deleted" | "absent"> {
+	return (await diaryRecord.deleteRow(db, date)) ? "deleted" : "absent";
 }
 
 export const sleepDiarySchema: TableSchema = {

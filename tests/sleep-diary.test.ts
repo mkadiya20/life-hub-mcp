@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Row } from "@/rows";
 import {
+	assertAttemptedConsistent,
 	assertDiaryOrdering,
+	CLEARABLE_COLUMNS,
+	clearSleepDiary,
+	deleteSleepDiary,
 	logSleepDiary,
 	logSleepDiaryInput,
 	nightFor,
@@ -390,8 +394,10 @@ describe("input validation", () => {
 		expect(timestampSchema.safeParse("not a time").success).toBe(false);
 	});
 
-	it("requires attempted and leaves everything else optional", () => {
-		expect(logSleepDiaryInput.attempted.safeParse(undefined).success).toBe(false);
+	// `attempted` is required by logSleepDiary when the night is new, not by the schema, so that
+	// a later write to an existing night does not have to restate it.
+	it("leaves every field optional, attempted included", () => {
+		expect(logSleepDiaryInput.attempted.safeParse(undefined).success).toBe(true);
 		expect(logSleepDiaryInput.date.safeParse(undefined).success).toBe(true);
 		expect(logSleepDiaryInput.out_of_bed_at.safeParse(undefined).success).toBe(true);
 		expect(logSleepDiaryInput.input_text.safeParse(undefined).success).toBe(true);
@@ -428,5 +434,153 @@ describe("input validation", () => {
 	it("requires an interval to have a start", () => {
 		expect(logSleepDiaryInput.naps.safeParse([{ end_at: T("15:00") }]).success).toBe(false);
 		expect(logSleepDiaryInput.naps.safeParse([{ start_at: T("15:00") }]).success).toBe(true);
+	});
+});
+
+/** Like fakeDb, but lets a test say how many rows the write actually touched. */
+function fakeDbChanging(changes: number) {
+	const statements: Statement[] = [];
+	const db = {
+		prepare(sql: string) {
+			const statement: Statement = { sql, params: [] };
+			return {
+				bind(...params: unknown[]) {
+					statement.params = params;
+					statements.push(statement);
+					return {
+						...statement,
+						all: () => Promise.resolve({ results: [] }),
+						run: () => Promise.resolve({ meta: { changes } }),
+					};
+				},
+			};
+		},
+		batch: (stmts: unknown[]) => Promise.resolve(stmts.map(() => ({ meta: { changes } }))),
+	};
+	return { db: db as unknown as D1Database, statements };
+}
+
+const storedNight = (row: Row) => [[row], []];
+
+describe("attempted is required to open a night, not to add to one", () => {
+	it("refuses a first write that does not say whether sleep was attempted", async () => {
+		const { db } = fakeDb();
+		await expect(logSleepDiary(db, "2026-08-11", { daytime_rating: 4 })).rejects.toThrow(
+			/no diary yet/,
+		);
+	});
+
+	it("accepts the same write once the night exists", async () => {
+		const { db, statements } = fakeDb(storedNight({ logical_date: "2026-08-11", attempted: 1 }));
+		await logSleepDiary(db, "2026-08-11", { daytime_rating: 4 });
+		expect(assigned(upsertOf(statements)?.sql ?? "")).not.toContain("attempted");
+	});
+
+	it("still opens a night when attempted is false", async () => {
+		const { db, statements } = fakeDb();
+		await logSleepDiary(db, "2026-08-11", { attempted: false });
+		expect(upsertOf(statements)?.params).toContain(0);
+	});
+});
+
+describe("a night nobody attempted cannot carry the moment the attempt began", () => {
+	it("rejects the pair in one call", () => {
+		expect(() =>
+			assertAttemptedConsistent({
+				attempted: false,
+				attempted_sleep_at: "2026-08-11T23:30:00-04:00",
+			}),
+		).toThrow(/clear attempted_sleep_at first/);
+	});
+
+	// The reason clearing had to exist before this rule could: the contradiction is assembled
+	// across two individually valid writes.
+	it("rejects flipping attempted against a timestamp already stored", async () => {
+		const { db } = fakeDb(
+			storedNight({
+				logical_date: "2026-08-11",
+				attempted: 1,
+				attempted_sleep_at: "2026-08-11T23:30:00-04:00",
+			}),
+		);
+		await expect(logSleepDiary(db, "2026-08-11", { attempted: false })).rejects.toThrow(
+			/clear attempted_sleep_at first/,
+		);
+	});
+
+	it("accepts the same write once the timestamp is gone", async () => {
+		const { db } = fakeDb(storedNight({ logical_date: "2026-08-11", attempted: 1 }));
+		await expect(logSleepDiary(db, "2026-08-11", { attempted: false })).resolves.toBeUndefined();
+	});
+
+	it("leaves an unattempted night free to record being awake", () => {
+		expect(() =>
+			assertAttemptedConsistent({
+				attempted: false,
+				est_awake_minutes: 480,
+				remembered_awakenings: 0,
+				final_wake_at: "2026-08-11T07:00:00-04:00",
+			}),
+		).not.toThrow();
+	});
+});
+
+describe("clearing fields", () => {
+	it("nulls the named fields and names no others", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		await clearSleepDiary(db, "2026-08-11", ["daytime_rating", "delay_reason"]);
+
+		const update = statements.find((s) => s.sql.startsWith("UPDATE sleep_diary"));
+		expect(update?.sql).toContain("daytime_rating = NULL");
+		expect(update?.sql).toContain("delay_reason = NULL");
+		expect(update?.sql).not.toContain("out_of_bed_at = NULL");
+		expect(update?.params).toEqual(["2026-08-11"]);
+	});
+
+	it("reports absent when the night held none of them", async () => {
+		const { db } = fakeDbChanging(0);
+		expect(await clearSleepDiary(db, "2026-08-11", ["daytime_rating"])).toBe("absent");
+	});
+
+	it("never deletes the row, however much is cleared", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		const outcome = await clearSleepDiary(db, "2026-08-11", [...CLEARABLE_COLUMNS]);
+		expect(outcome).toBe("cleared");
+		expect(statements.some((s) => s.sql.startsWith("DELETE"))).toBe(false);
+	});
+
+	// attempted is NOT NULL and is the row's reason to exist; deleting the night undoes it.
+	it("does not offer attempted as clearable", () => {
+		expect(CLEARABLE_COLUMNS).not.toContain("attempted");
+	});
+});
+
+describe("deleting a night", () => {
+	it("removes the diary row by date", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		expect(await deleteSleepDiary(db, "2026-08-11")).toBe("deleted");
+
+		expect(statements).toHaveLength(1);
+		expect(statements[0].sql).toBe("DELETE FROM sleep_diary WHERE logical_date = ?");
+		expect(statements[0].params).toEqual(["2026-08-11"]);
+	});
+
+	// The intervals go with it through the foreign key's ON DELETE CASCADE, which D1 enforces,
+	// so there is deliberately no second statement to find here.
+	it("issues no separate delete for the intervals", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		await deleteSleepDiary(db, "2026-08-11");
+		expect(statements.some((s) => s.sql.includes("sleep_diary_intervals"))).toBe(false);
+	});
+
+	it("touches nothing in the sleep table", async () => {
+		const { db, statements } = fakeDbChanging(1);
+		await deleteSleepDiary(db, "2026-08-11");
+		expect(statements.some((s) => /\bsleep\b(?!_diary)/.test(s.sql))).toBe(false);
+	});
+
+	it("reports absent for a night with no diary", async () => {
+		const { db } = fakeDbChanging(0);
+		expect(await deleteSleepDiary(db, "2026-08-11")).toBe("absent");
 	});
 });

@@ -105,6 +105,45 @@ describe("clear", () => {
 	});
 });
 
+describe("clear without a two-writer spec", () => {
+	const columns = ["score", "feedback"] as const;
+
+	it("guards on any named column being set, when no one column stands for the row", async () => {
+		const { db, statements } = fakeDb([1]);
+		await record.clear(db, "2026-08-04", { columns });
+		expect(statements[0].sql).toContain("(score IS NOT NULL OR feedback IS NOT NULL)");
+	});
+
+	// A table whose row means something on its own keeps the row: nothing says when it is spent.
+	it("emits no delete at all when orphanWhen is omitted", async () => {
+		const { db, statements } = fakeDb([1]);
+		await expect(record.clear(db, "2026-08-04", { columns })).resolves.toBe("cleared");
+		expect(statements).toHaveLength(1);
+		expect(statements.some((st) => st.sql.startsWith("DELETE"))).toBe(false);
+	});
+
+	it("still reports absent when the row held none of them", async () => {
+		const { db } = fakeDb([0]);
+		await expect(record.clear(db, "2026-08-04", { columns })).resolves.toBe("absent");
+	});
+
+	it("refuses to build a clear with no columns", async () => {
+		const { db } = fakeDb([1]);
+		await expect(record.clear(db, "2026-08-04", { columns: [] })).rejects.toThrow(
+			/at least one column/,
+		);
+	});
+});
+
+describe("deleteRow", () => {
+	it("removes one date by key and reports whether it was there", async () => {
+		const { db, statements } = fakeDb();
+		await expect(record.deleteRow(db, "2026-08-04")).resolves.toBe(true);
+		expect(statements[0].sql).toBe("DELETE FROM sleep WHERE logical_date = ?");
+		expect(statements[0].params).toEqual(["2026-08-04"]);
+	});
+});
+
 describe("reads", () => {
 	it("drops NULL columns rather than emitting them", () => {
 		const out = record.fromRow({ logical_date: "2026-08-04", score: 74, feedback: null });

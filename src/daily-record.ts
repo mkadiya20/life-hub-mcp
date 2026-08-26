@@ -20,10 +20,18 @@ export type DailyRow<N extends string, T extends string, B extends string = neve
 export interface ClearSpec {
 	/** Columns to null. All of them must belong to the caller's writer. */
 	columns: readonly string[];
-	/** Non-NULL here means there was something to clear; drives the `absent` outcome. */
-	presentColumn: string;
-	/** SQL predicate that is true when nothing outside the caller's columns remains. */
-	orphanWhen: string;
+	/**
+	 * Non-NULL here means there was something to clear; drives the `absent` outcome. Omit to ask
+	 * instead whether any of `columns` is non-NULL, which is what a caller clearing a set chosen
+	 * per call wants — there is no one column that stands for "this row holds something".
+	 */
+	presentColumn?: string;
+	/**
+	 * SQL predicate true when nothing outside the caller's columns is left in the row. Omit on a
+	 * table whose row carries meaning of its own: the row is then never dropped, and `removed`
+	 * cannot come back.
+	 */
+	orphanWhen?: string;
 }
 
 /**
@@ -128,31 +136,53 @@ export function dailyRecord<N extends string, T extends string, B extends string
 		},
 
 		/**
-		 * Null the caller's columns for one date, and drop the row if nothing else was in it.
+		 * Null the caller's columns for one date, and drop the row when `orphanWhen` says nothing
+		 * else was in it.
 		 *
-		 * The UPDATE's `presentColumn IS NOT NULL` guard is load-bearing, not redundant: SQLite
-		 * counts a matched row as changed even when the value is identical, so without it a date
-		 * that never had a value would report `cleared`.
+		 * The UPDATE's presence guard is load-bearing, not redundant: SQLite counts a matched row
+		 * as changed even when the value is identical, so without it a date that never had a value
+		 * would report `cleared`.
 		 */
 		async clear(db: D1Database, date: string, spec: ClearSpec): Promise<ClearOutcome> {
-			const nulls = spec.columns.map((c) => `${c} = NULL`).join(", ");
-			const [update, remove] = await db.batch([
-				db
-					.prepare(
-						`UPDATE ${table} SET ${nulls} ` +
-							`WHERE logical_date = ? AND ${spec.presentColumn} IS NOT NULL`,
-					)
-					.bind(date),
-				db
-					.prepare(
-						`DELETE FROM ${table} WHERE logical_date = ? ` +
-							`AND ${spec.presentColumn} IS NULL AND ${spec.orphanWhen}`,
-					)
-					.bind(date),
-			]);
+			if (spec.columns.length === 0) throw new Error("clear needs at least one column");
 
+			const nulls = spec.columns.map((c) => `${c} = NULL`).join(", ");
+			const present = spec.presentColumn
+				? `${spec.presentColumn} IS NOT NULL`
+				: spec.columns.map((c) => `${c} IS NOT NULL`).join(" OR ");
+			const statements = [
+				db
+					.prepare(`UPDATE ${table} SET ${nulls} WHERE logical_date = ? AND (${present})`)
+					.bind(date),
+			];
+
+			if (spec.orphanWhen !== undefined) {
+				// After the UPDATE the caller's columns are NULL, so this asks what ELSE is left.
+				const emptied = spec.presentColumn
+					? `${spec.presentColumn} IS NULL`
+					: spec.columns.map((c) => `${c} IS NULL`).join(" AND ");
+				statements.push(
+					db
+						.prepare(
+							`DELETE FROM ${table} WHERE logical_date = ? ` +
+								`AND (${emptied}) AND ${spec.orphanWhen}`,
+						)
+						.bind(date),
+				);
+			}
+
+			const [update, remove] = await db.batch(statements);
 			if ((update?.meta.changes ?? 0) === 0) return "absent";
 			return (remove?.meta.changes ?? 0) > 0 ? "removed" : "cleared";
+		},
+
+		/** Remove one date's row outright. Declared child tables go with it, cascaded by D1. */
+		async deleteRow(db: D1Database, date: string): Promise<boolean> {
+			const { meta } = await db
+				.prepare(`DELETE FROM ${table} WHERE logical_date = ?`)
+				.bind(date)
+				.run();
+			return (meta.changes ?? 0) > 0;
 		},
 	};
 }
