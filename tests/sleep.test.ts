@@ -370,3 +370,55 @@ describe("get_sleep_summary merges the diary", () => {
 		expect(nights.map((n) => n.logical_date)).toEqual(["2026-08-09", "2026-08-11"]);
 	});
 });
+
+describe("a diary night with no watch data is only sleepless once the sync is done with it", () => {
+	const diaryOnly = (date: string) =>
+		fakeDbByTable({ sleep: [], sleep_diary: [{ logical_date: date, attempted: 1 }] });
+
+	// The collision this exists to resolve: a diary written this morning and a night sleep was
+	// never achieved are the same shape until the sync has had its last attempt at the night.
+	it("marks this morning's night as still awaiting the sync", async () => {
+		const nights = await getSleepSummary(
+			diaryOnly("2026-08-26"),
+			"2026-08-26",
+			"2026-08-26",
+			new Date("2026-08-26T09:00:00-04:00"),
+		);
+		expect(nights[0].awaiting_sync).toBe(true);
+	});
+
+	it("still marks it on the last night inside the backfill window", async () => {
+		const nights = await getSleepSummary(
+			diaryOnly("2026-08-24"),
+			"2026-08-24",
+			"2026-08-24",
+			new Date("2026-08-26T09:00:00-04:00"),
+		);
+		expect(nights[0].awaiting_sync).toBe(true);
+	});
+
+	it("does not mark a night the sync has finished with", async () => {
+		const nights = await getSleepSummary(
+			diaryOnly("2026-08-23"),
+			"2026-08-23",
+			"2026-08-23",
+			new Date("2026-08-26T09:00:00-04:00"),
+		);
+		expect(nights[0].awaiting_sync).toBeUndefined();
+		expect(nights[0].diary?.attempted).toBe(true);
+	});
+
+	it("never marks a night that already has watch data", async () => {
+		const db = fakeDbByTable({
+			sleep: [{ logical_date: "2026-08-26", sleep_score: 70 }],
+			sleep_diary: [{ logical_date: "2026-08-26", attempted: 1 }],
+		});
+		const nights = await getSleepSummary(
+			db,
+			"2026-08-26",
+			"2026-08-26",
+			new Date("2026-08-26T09:00:00-04:00"),
+		);
+		expect(nights[0].awaiting_sync).toBeUndefined();
+	});
+});

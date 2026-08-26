@@ -12,7 +12,7 @@ import { z } from "zod";
 import type { DailyRow } from "@/daily-record";
 import { dailyRecord } from "@/daily-record";
 import { definedOnly } from "@/fields";
-import { diaryNight } from "@/logical-date";
+import { diaryNight, logicalDate } from "@/logical-date";
 import type { Row, TableSchema } from "@/rows";
 import { inputTextSchema, sleepNightDateSchema } from "@/schema";
 
@@ -127,7 +127,11 @@ export const logSleepDiaryInput = {
 		.min(1)
 		.max(5)
 		.optional()
-		.describe("How restored the following day felt, 1 (worst) to 5 (best)"),
+		.describe(
+			"How restored the following day felt, 1 (worst) to 5 (best). This rates the day AFTER " +
+				"the night, so it belongs to the night that ended that morning — rating today files " +
+				"against last night, not the night about to start.",
+		),
 	returns_to_bed: z
 		.array(intervalSchema)
 		.optional()
@@ -152,17 +156,42 @@ const NIGHT_ANCHORS = [
 ] as const;
 
 /**
+ * Fields that can only be known once the night is over.
+ *
+ * They decide the night differently from everything else. `diaryNight` reads the evening as the
+ * night about to begin, which is right for a diary being filled in at bedtime and wrong for one
+ * looking back — rating today at 9pm describes the night that ended this morning, not the one
+ * starting tonight. The 6am rule names that night, at every hour these fields are plausibly
+ * written.
+ *
+ * `delay_reason` is not here. At 9pm "I got distracted" reads equally as tonight or last night,
+ * so it keeps the evening default rather than guessing.
+ */
+const RETROSPECTIVE_FIELDS = [
+	"est_onset_latency_min",
+	"remembered_awakenings",
+	"est_awake_minutes",
+	"daytime_rating",
+] as const;
+
+/**
  * The wake date a write describes: read off a timestamp the write carries, or off the clock when
- * it carries none. Both go through the same 18:00 anchor in `diaryNight`.
+ * it carries none.
  *
  * Preferring the write's own instants matters most in the evening, where the clock alone names
  * the night about to begin — right for a diary being filled in at bedtime, wrong for one
  * recalling last night at 7pm. The instant says which night without having to guess.
+ *
+ * With no instant to go on, which clock rule applies depends on whether the write is looking
+ * forward or back. See `RETROSPECTIVE_FIELDS`.
  */
 export function nightFor(write: Record<string, unknown>, now: Date = new Date()): string {
 	for (const field of NIGHT_ANCHORS) {
 		const value = write[field];
 		if (typeof value === "string") return diaryNight(new Date(value));
+	}
+	if (RETROSPECTIVE_FIELDS.some((field) => write[field] !== undefined)) {
+		return logicalDate(now);
 	}
 	return diaryNight(now);
 }
@@ -347,10 +376,26 @@ export async function readDiaries(
  */
 export const CLEARABLE_COLUMNS = [...NUMERIC_COLUMNS, ...TEXT_COLUMNS] as const;
 
+/**
+ * Everything `clear_sleep_diary` accepts: the row's own columns plus the two interval arrays.
+ *
+ * The arrays are here even though `log_sleep_diary` can already empty them by being passed `[]`.
+ * Removal should have one obvious answer — a caller reaching for the clear tool to drop naps is
+ * making the natural guess, and rejecting it teaches nothing.
+ */
+export const CLEARABLE_FIELDS = [...CLEARABLE_COLUMNS, "returns_to_bed", "naps"] as const;
+
+/** Tool-facing array names, and the `kind` each is stored under. */
+const INTERVAL_FIELDS: Record<string, IntervalKind> = {
+	returns_to_bed: "return_to_bed",
+	naps: "nap",
+};
+
 export type DiaryClearOutcome = "cleared" | "absent";
 
 /**
- * Null the named fields for one night, leaving the rest of the record alone.
+ * Remove the named fields from one night, leaving the rest of the record alone. Columns are
+ * nulled; the interval arrays are deleted outright.
  *
  * Nothing is re-validated afterwards: every rule the diary has forbids a combination of present
  * values, so removing values can only ever satisfy more of them.
@@ -360,9 +405,29 @@ export async function clearSleepDiary(
 	date: string,
 	fields: readonly string[],
 ): Promise<DiaryClearOutcome> {
-	// No `orphanWhen`, so the row is never dropped here and `removed` cannot come back.
-	const outcome = await diaryRecord.clear(db, date, { columns: fields });
-	return outcome === "absent" ? "absent" : "cleared";
+	const kinds = fields.flatMap((f) => (f in INTERVAL_FIELDS ? [INTERVAL_FIELDS[f]] : []));
+	const columns = fields.filter((f) => !(f in INTERVAL_FIELDS));
+
+	let changed = false;
+
+	if (kinds.length > 0) {
+		const results = await db.batch(
+			kinds.map((kind) =>
+				db
+					.prepare(`DELETE FROM ${INTERVALS_TABLE} WHERE logical_date = ? AND kind = ?`)
+					.bind(date, kind),
+			),
+		);
+		changed = results.some((r) => (r?.meta.changes ?? 0) > 0);
+	}
+
+	if (columns.length > 0) {
+		// No `orphanWhen`, so the row is never dropped here and `removed` cannot come back.
+		const outcome = await diaryRecord.clear(db, date, { columns });
+		changed = changed || outcome !== "absent";
+	}
+
+	return changed ? "cleared" : "absent";
 }
 
 /** Remove a night entirely. Its intervals go too, cascaded by D1; `sleep` is a separate table. */
