@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # The sync installs from garmin-sync/uv.lock, so its dependencies only move when one of these
+  # is merged. Grouped: the nightly run is the real test of an update, and one PR is one run to
+  # watch.
+  - package-ecosystem: uv
+    directory: /garmin-sync
+    schedule:
+      interval: weekly
+    groups:
+      garmin-sync:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

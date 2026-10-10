@@ -20,8 +20,8 @@ the D1 database:
   files as the primary store; that was migrated away from — see "Storage model".)
 - **Cloudflare R2** for shared blobs across Life Hub: Garmin session tokens, raw payload
   archives. Not for structured rows.
-- Python 3.10 + `garminconnect` for the sync. Garmin auth needs `curl_cffi` browser
-  impersonation, which is why this half cannot run in a Worker.
+- Python 3.13 + `garminconnect` for the sync, installed from `garmin-sync/uv.lock`. Garmin auth
+  needs `curl_cffi` browser impersonation, which is why this half cannot run in a Worker.
 - MCP over streamable HTTP, GitHub OAuth. Client is Claude (web/desktop/mobile), but keep the
   server standard MCP so other clients need zero server changes.
 
@@ -151,8 +151,9 @@ Three path-filtered workflows, so a change to one half never triggers the other:
 - `ci.yml` — TS lint/typecheck/vitest + deploy to Workers. Paths: `src/**`, `package.json`, etc.
 - `garmin-sync-ci.yml` — pytest + ruff. Paths: `garmin-sync/**`.
 - `garmin-sync.yml` — the actual sync. `schedule` (`0 14 * * *` = 10:00 Toronto EDT) +
-  `workflow_dispatch`. **Deliberately no push trigger** — every run touches Garmin's
-  bot-defended auth.
+  `workflow_dispatch`, which takes a `dry_run` option. **Deliberately no push trigger** — every
+  run touches Garmin's bot-defended auth. Runs share one `concurrency` group and queue, because
+  each rehydrates the same session from R2 and a refresh can rotate it.
 
 The sync re-fetches a trailing window (`--backfill 3`) each run, so a late or re-scored night is
 silently corrected next time. Session tokens round-trip through R2 so an ephemeral runner logs in
