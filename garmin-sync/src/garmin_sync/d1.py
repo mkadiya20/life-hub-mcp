@@ -2,6 +2,9 @@
 
 Every statement names its columns, and every column named is Garmin's. Rows in these tables
 can carry columns another writer owns, so nothing here replaces a row wholesale.
+
+The sets of a strength session change owner: once the session has a `reviewed_at`, the Worker's
+review tool has written over Garmin's values, and the set statements here skip that session.
 """
 
 from __future__ import annotations
@@ -116,26 +119,34 @@ def build_session_upsert_sql() -> str:
     )
 
 
-def build_sets_upsert_sql() -> str:
-    """Upsert every set of one session from a single JSON array parameter.
+# True for a session the review tool has taken over. `{activity}` is the activity id to test.
+_REVIEWED = (
+    "EXISTS (SELECT 1 FROM strength_sessions "
+    "WHERE activity_id = {activity} AND reviewed_at IS NOT NULL)"
+)
 
-    One statement and two parameters whatever the set count, so D1's 100-bound-parameter limit
-    never applies. `WHERE true` is what lets SQLite parse ON CONFLICT after a SELECT.
+
+def build_sets_upsert_sql() -> str:
+    """Upsert every set of one unreviewed session from a single JSON array parameter.
+
+    One statement and three parameters whatever the set count, so D1's 100-bound-parameter limit
+    never applies. The WHERE clause is also what lets SQLite parse ON CONFLICT after a SELECT.
     """
     values = ", ".join(f"json_extract(value, '$.{c}')" for c in _SET_COLUMNS)
     set_clause = ", ".join(f"{c} = excluded.{c}" for c in _SET_COLUMNS if c != "start_gmt")
     return (
         f"INSERT INTO strength_sets (activity_id, {', '.join(_SET_COLUMNS)}) "
-        f"SELECT ?, {values} FROM json_each(?) WHERE true "
+        f"SELECT ?, {values} FROM json_each(?) WHERE NOT {_REVIEWED.format(activity='?')} "
         f"ON CONFLICT(activity_id, start_gmt) DO UPDATE SET {set_clause}"
     )
 
 
 def build_sets_prune_sql() -> str:
-    """Delete the stored sets of one session that are absent from Garmin's list."""
+    """Delete the stored sets of one unreviewed session that are absent from Garmin's list."""
     return (
         "DELETE FROM strength_sets WHERE activity_id = ? "
-        "AND start_gmt NOT IN (SELECT value FROM json_each(?))"
+        "AND start_gmt NOT IN (SELECT value FROM json_each(?)) "
+        f"AND NOT {_REVIEWED.format(activity='strength_sets.activity_id')}"
     )
 
 
@@ -152,14 +163,17 @@ class D1Client:
         """Upsert a session, upsert its sets, then drop stored sets absent from Garmin's list.
 
         A session whose set list came back empty keeps whatever sets are stored: an empty list
-        is more likely a bad response than a session with every set deleted.
+        is more likely a bad response than a session with every set deleted. A reviewed session
+        has its own row refreshed and its sets left as they are.
         """
         row = session.as_dict()
         self._query(build_session_upsert_sql(), [row[c] for c in _SESSION_COLUMNS])
         if not sets:
             return
         payload = json.dumps([s.as_dict() for s in sets])
-        self._query(build_sets_upsert_sql(), [session.activity_id, payload])
+        self._query(
+            build_sets_upsert_sql(), [session.activity_id, payload, session.activity_id]
+        )
         kept = json.dumps([s.start_gmt for s in sets])
         self._query(build_sets_prune_sql(), [session.activity_id, kept])
 
