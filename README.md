@@ -30,6 +30,7 @@ is one adapter file and one registry row.
 | Vitals | `vitals` |
 | TCF mocks (French exam prep) | `mocks`, `mock_tasks`, `mock_misses`, `mock_task_weaknesses` |
 | Sleep (Garmin) | `sleep` |
+| Strength training (Garmin) | `strength_sessions`, `strength_sets` |
 
 Every entry carries a ULID `id` and a `logical_date`. Daily and weekly totals are **derived at
 read time**, never stored as mutable aggregates. Schema lives in [`migrations/`](migrations/),
@@ -66,6 +67,7 @@ are generic over the shared envelope.
 | `get_entries` | read | Entries in a date range as compact JSON; optional type filter. |
 | `get_daily_totals` | read | Per-day nutrition rollups. |
 | `get_mock_stats` | read | Aggregate TCF mock performance. |
+| `get_strength_sessions` | read | Garmin strength sessions in a date range, sets grouped into exercises. |
 | `delete_entry` | read | Delete by ULID + type. |
 
 Access is fail-closed: an authenticated GitHub user not in `ALLOWED_USERNAMES`
@@ -129,7 +131,7 @@ Three path-filtered GitHub Actions workflows, so a change to one half never trig
 |---|---|---|
 | `ci.yml` | push/PR on `src/**`, `package.json`, `wrangler.jsonc`, … | lint, type-check, deploy |
 | `garmin-sync-ci.yml` | push/PR on `garmin-sync/**` | pytest + ruff |
-| `garmin-sync.yml` | daily cron + manual dispatch | runs the sleep sync |
+| `garmin-sync.yml` | daily cron + manual dispatch | runs the Garmin sync (sleep, strength) |
 
 The sync workflow deliberately has **no push trigger** — every run touches Garmin's
 bot-defended auth, so a code push shouldn't cause one.

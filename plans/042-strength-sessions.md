@@ -1,6 +1,7 @@
 # Strength sessions from Garmin into D1 (issue #42)
 
-**Status:** proposal — nothing built.
+**Status:** proposal — built on the same branch and awaiting merge; steps 1–3 and 5 below are done,
+the remote migration and the history import are not.
 
 ## Context
 
@@ -137,13 +138,15 @@ Sets are ordered by `start_gmt`; no ordinal is stored.
 - **`garmin.py`**: three read wrappers (activity list by date, exercise sets, activity detail).
 - **`archive.py`**: `garmin-sync/raw-activities/<activity_id>.json.gz`, holding the list record,
   the sets and the detail together, so one object re-extracts one session.
-- **`d1.py`**: session upsert on `activity_id`; set upsert on the composite key in multi-row
-  statements chunked under D1's 100-bound-parameter limit; then a prune,
-  `DELETE … WHERE activity_id = ? AND start_gmt NOT IN (…)`. Every assignment list names
-  Garmin-owned columns only.
+- **`d1.py`**: session upsert on `activity_id`; set upsert on the composite key; then a prune,
+  `DELETE … WHERE activity_id = ? AND start_gmt NOT IN (…)`. The sets travel as one JSON array
+  parameter read with `json_each`, so a session is three statements whatever its length and
+  D1's 100-bound-parameter limit never applies. Every assignment list names Garmin-owned
+  columns only.
 - **`sync.py`**: sleep and strength become two steps with separate failure boundaries. New
   flags: `--only sleep|strength`, `--strength-days N` (default 7) and `--strength-since DATE`
-  for the import. `--dry-run` and `--from-archive` cover both.
+  for the import. `--dry-run` covers both; `--from-archive` re-extracts one session named with
+  `--activity`.
 - **`garmin-sync.yml`**: a `strength_since` input on the manual trigger. There are no Garmin
   credentials on a development machine, so the history import runs in Actions.
 
@@ -168,14 +171,16 @@ Call budget per night: one list call, plus two per strength session in the windo
 
 1. **Verify the set key.** Done 2026-10-10; see approach 2. The key holds.
 2. **Migration 0008**, applied locally, then remotely. It only creates tables.
-3. **Sync PR:** date rule, extraction, archive, D1 writes, the two-step run, the workflow input.
+3. **Sync:** date rule, extraction, archive, D1 writes, the two-step run, the workflow input.
    Checked with a `dry_run` dispatch from the branch before merge.
 4. **History import:** one manual run with `strength_since`, then compare per-session set counts
    in D1 against Garmin's.
-5. **Worker PR:** `src/strength.ts`, catalog, tool, tests, `.claude/CLAUDE.md`.
+5. **Worker:** `src/strength.ts`, catalog, tool, tests, `.claude/CLAUDE.md`.
 
-The migration lands before the sync PR merges. The Worker PR can follow at any point after
-step 2, since it only reads.
+Everything ships in one PR with this doc. The one ordering constraint is that the migration is
+applied to the remote database **before** the merge: the sync on `master` starts writing to the
+new tables on its next run. If it ran first, the strength step would fail and sleep would still
+sync, but that is a failed run to avoid, not a plan.
 
 ## Risks
 
@@ -208,8 +213,9 @@ Tests added:
   time after the session, fractional seconds, null reps).
 - The 6am rule, including a session whose `startTimeLocal` is in IST and one starting after
   midnight GMT that belongs to the previous Toronto day.
-- Upsert and prune SQL: assignment lists are Garmin-owned columns only; chunking stays under
-  100 parameters; no prune on an empty list.
+- Upsert and prune SQL, executed against SQLite with the migration applied: a re-sync leaves
+  columns Garmin does not own untouched, never deletes and reinserts a session, prunes only
+  within its own session, and does not prune on an empty list.
 - A forced failure in each step leaves the other step's result intact and the exit code
   non-zero.
 - Worker: grouping into exercises, `label_source`, unit conversion, `NULL` weight reads as
