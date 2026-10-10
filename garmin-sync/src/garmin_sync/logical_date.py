@@ -1,12 +1,16 @@
-"""Date helpers for sleep. All derive from the GMT epoch, never the `*Local` fields (those
-bake the offset in and would double-apply it through a tz conversion)."""
+"""Date helpers. All derive from a GMT instant, never Garmin's `*Local` fields (those bake the
+offset in and would double-apply it through a tz conversion).
+
+Two rules produce a `logical_date` and they are not interchangeable: sleep uses the wake date,
+everything else uses the 6am-Toronto day."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 TORONTO = ZoneInfo("America/Toronto")
+_DAY_START_HOUR = 6
 
 
 def _epoch_ms_to_toronto(ts_ms: int) -> datetime:
@@ -16,6 +20,21 @@ def _epoch_ms_to_toronto(ts_ms: int) -> datetime:
 def wake_logical_date(sleep_end_timestamp_gmt_ms: int) -> str:
     """Wake-date logical_date: the Toronto calendar date the main block ended on."""
     return _epoch_ms_to_toronto(sleep_end_timestamp_gmt_ms).date().isoformat()
+
+
+def parse_garmin_gmt(value: str) -> datetime:
+    """Garmin's GMT timestamps as an aware instant. They carry no offset, come space- or
+    T-separated, and have fractional seconds only sometimes."""
+    return datetime.fromisoformat(value).replace(tzinfo=UTC)
+
+
+def day_logical_date(instant: datetime) -> str:
+    """6am-Toronto day: an instant before 6am belongs to the previous calendar date."""
+    local = instant.astimezone(TORONTO)
+    day = local.date()
+    if local.hour < _DAY_START_HOUR:
+        day -= timedelta(days=1)
+    return day.isoformat()
 
 
 def epoch_ms_to_iso_utc(ts_ms: int | None) -> str | None:

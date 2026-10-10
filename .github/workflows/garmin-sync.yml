@@ -13,6 +13,10 @@ on:
         description: Extract and print rows without writing to D1
         type: boolean
         default: false
+      strength_since:
+        description: Sync strength sessions from this date (YYYY-MM-DD) instead of the last 7 days
+        type: string
+        default: ""
 
 # A manual run and the scheduled run both rehydrate the same Garmin session from R2, and a
 # refresh can rotate it, so they queue rather than overlap.
@@ -48,9 +52,9 @@ jobs:
           LIFEHUB_R2_BUCKET: ${{ secrets.LIFEHUB_R2_BUCKET }}
           LIFEHUB_R2_API_TOKEN: ${{ secrets.LIFEHUB_R2_API_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run }}
+          STRENGTH_SINCE: ${{ inputs.strength_since }}
         run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            uv run --no-sync garmin-sync --backfill 3 --dry-run
-          else
-            uv run --no-sync garmin-sync --backfill 3
-          fi
+          args=(--backfill 3)
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ -n "$STRENGTH_SINCE" ]; then args+=(--strength-since "$STRENGTH_SINCE"); fi
+          uv run --no-sync garmin-sync "${args[@]}"

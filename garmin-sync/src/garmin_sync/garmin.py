@@ -1,4 +1,4 @@
-"""Read-only python-garminconnect wrapper: login + sleep/HRV pulls.
+"""Read-only python-garminconnect wrapper: login + sleep, HRV and activity pulls.
 
 The session token is round-tripped through R2 so a CI runner (which starts with an empty
 ~/.garminconnect every run) can log in silently instead of hitting Garmin's MFA challenge.
@@ -96,3 +96,17 @@ def fetch_hrv(client: Garmin, cdate: str) -> dict | None:
     except Exception as exc:  # noqa: BLE001 — HRV is optional
         print(f"[{cdate}] HRV fetch failed ({exc}); HRV columns will be NULL.")
         return None
+
+
+def fetch_activities(client: Garmin, start: str, end: str) -> list[dict]:
+    """Every activity that started in [start, end], all types."""
+    return client.get_activities_by_date(start, end)
+
+
+def fetch_exercise_sets(client: Garmin, activity_id: int) -> dict:
+    return client.get_activity_exercise_sets(activity_id)
+
+
+def fetch_activity(client: Garmin, activity_id: int) -> dict:
+    """The activity's full record: the only place its Self Evaluation answers appear."""
+    return client.get_activity(str(activity_id))
