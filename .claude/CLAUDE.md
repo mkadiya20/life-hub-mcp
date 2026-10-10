@@ -10,8 +10,8 @@ the D1 database:
 - **`src/`** — a remote MCP server (Cloudflare Worker, TypeScript) that Claude talks to. The
   user says "3 eggs and oatmeal" in the Claude app; the LLM estimates macros and calls a tool;
   the Worker writes rows to D1.
-- **`garmin-sync/`** — a self-contained Python package that pulls Garmin sleep data nightly and
-  upserts it into the same D1. Runs unattended in GitHub Actions. Does not import from `src/`.
+- **`garmin-sync/`** — a self-contained Python package that pulls Garmin sleep data and strength
+  sessions nightly and upserts them into the same D1. Runs unattended in GitHub Actions. Does not import from `src/`.
 
 ## Stack
 
@@ -27,26 +27,36 @@ the D1 database:
 
 ## Storage model
 
-**D1 is the source of truth**, and it holds two shapes:
+**D1 is the source of truth**, and it holds three shapes:
 
 - **Events** — many per day, ULID identity, header + child tables, dispatched through the adapter
   registry (`src/registry.ts`). Adding one = an adapter file + a registry row.
 - **Daily records** — at most one row per `logical_date`, which IS the identity, accreted over
   time. Built on `src/daily-record.ts`, which supplies column-scoped upsert-by-date, range reads,
   NULL-dropping, column-scoped clear and delete-by-date. `sleep` and `sleep_diary` are the two.
+- **Synced sessions** — many per day, identified by the source system's own id (Garmin's
+  `activityId`) and written by the sync, not by a tool. `strength_sessions` and its
+  `strength_sets` are the one case, read through `src/strength.ts`.
 
-Both describe their fields the same way (`src/fields.ts` for events, the column lists for daily
-records) and both appear in `src/catalog.ts`, which is the one list of what Life Hub stores.
-Dispatch stays split, because only events have a ULID to dispatch on.
+Events and daily records describe their fields the same way (`src/fields.ts` for events, the
+column lists for daily records), and all three appear in `src/catalog.ts`, which is the one list
+of what Life Hub stores. Dispatch stays split, because only events have a ULID to dispatch on.
 
 Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_misses`/
-`mock_task_weaknesses`, `sleep`, `sleep_diary`/`sleep_diary_intervals`.
+`mock_task_weaknesses`, `sleep`, `sleep_diary`/`sleep_diary_intervals`,
+`strength_sessions`/`strength_sets`.
 
 - Entries carry a ULID `id` (stable identifier) and a `logical_date` (what dashboards group on).
 - **`sleep` is a daily record, not an adapter.** Its access lives in `src/sleep.ts` on top of
   `src/daily-record.ts`, NOT in `src/adapters/`. Putting it in the event registry would wire it
   into `get_entries` and `delete_entry`, and a generic delete of a sleep row would break the
   two-writer rule below.
+- **Strength sessions are synced, not an adapter**, for the same reason: a session deleted
+  through `delete_entry` would reappear on the next sync. A set is keyed on
+  `(activity_id, start_gmt)`. Garmin's `messageIndex` is nulled on every row once a session is
+  edited in Garmin Connect, and an ordinal renumbers when a set is deleted; the start time
+  survives both. The sync upserts sets by that key and prunes stored ones absent from Garmin's list.
+  It never deletes and rewrites a session, because the cascade would take every set with it.
 - **Totals are always DERIVED at read time, never stored as mutable aggregates.** This holds
   per entry as well as per day: a meal's macros are summed from `meal_items` on read, not kept
   on the header. A stored copy is what let the items drift out of agreement with their header
@@ -64,7 +74,8 @@ R2 layout — one top-level prefix per owning subsystem, **nothing at bucket roo
 life-hub (bucket)
 └── garmin-sync/
     ├── session/garmin_tokens.json
-    └── raw/<logical_date>.json.gz
+    ├── raw/<logical_date>.json.gz
+    └── raw-activities/<activity_id>.json.gz
 ```
 
 A future subsystem claims its own prefix. This rule exists because the bucket was once found
@@ -87,8 +98,9 @@ Writes are typed per entry type; reads are generic.
 | `log_sleep_diary` | wake-dated behavioural record; `attempted` required to open a night, everything else accretes |
 | `clear_sleep_diary` | nulls named diary fields and drops named interval kinds; `attempted` is not among them |
 | `delete_sleep_diary` | drops a diary night and its intervals; leaves the `sleep` row alone |
+| `get_strength_sessions` | Garmin strength sessions with sets grouped into exercises, 6am-dated. Read-only. `label_source` says whether a label came from a workout step (exact) or the watch's motion detection (often wrong) |
 | `get_mock_stats` | |
-| `delete_entry` | generic, by ULID — adapter-registry types only, so neither sleep nor the diary |
+| `delete_entry` | generic, by ULID — adapter-registry types only, so neither sleep, the diary nor strength sessions |
 
 Access is fail-closed: an authenticated but unlisted GitHub user gets no tools at all.
 
@@ -98,7 +110,7 @@ Access is fail-closed: an authenticated but unlisted GitHub user gets no tools a
 
 - **Nutrition and other manual entries: 6am–6am Toronto.** A meal logged at 12:30am belongs to
   the *previous* calendar date. Applies only to implicit "now" — an explicit date is used
-  verbatim.
+  verbatim. Strength sessions use this rule too, on the session's start instant.
 - **Sleep: wake-date.** The Toronto calendar date the main sleep block *ended*.
 
   A diary write with no explicit date and no timestamp to read one off has to pick between two
@@ -111,7 +123,8 @@ Access is fail-closed: an authenticated but unlisted GitHub user gets no tools a
 Both convert via the IANA `America/Toronto` zone, never a hardcoded −5/−4 offset (DST switches
 at 2am, inside the 6am window). Because both use Toronto, they still join on `logical_date`.
 
-For sleep, always derive from `sleepEndTimestampGMT` (a true instant). Garmin's `*Local` epoch
+For sleep, always derive from `sleepEndTimestampGMT` (a true instant), and for a strength
+session from `startTimeGMT`. Garmin's `*Local` epoch
 fields have the offset already baked in — converting them double-applies it (verified: yields
 06:01 instead of the true 10:01 wake).
 
@@ -155,8 +168,10 @@ Three path-filtered workflows, so a change to one half never triggers the other:
   run touches Garmin's bot-defended auth. Runs share one `concurrency` group and queue, because
   each rehydrates the same session from R2 and a refresh can rotate it.
 
-The sync re-fetches a trailing window (`--backfill 3`) each run, so a late or re-scored night is
-silently corrected next time. Session tokens round-trip through R2 so an ephemeral runner logs in
+The sync runs two steps, sleep then strength, and a failure in one never stops the other; the
+run fails if either did. Each re-fetches a trailing window (`--backfill 3` nights, 7 days of
+strength sessions), so a late or re-scored night, or a set edited in Garmin Connect, is silently
+corrected next time. Session tokens round-trip through R2 so an ephemeral runner logs in
 silently; if Garmin ever demands MFA unattended, the job fails loudly with a recovery message
 rather than hanging.
 

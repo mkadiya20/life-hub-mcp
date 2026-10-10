@@ -27,6 +27,7 @@ import {
 	nightFor,
 } from "@/sleep-diary";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
+import { getStrengthSessions } from "@/strength";
 
 const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
@@ -209,6 +210,38 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				const nights = await getSleepSummary(this.db, start_date, end_date);
 				const warnings = sleepWindowWarnings(start_date, end_date);
 				return json({ count: nights.length, nights, ...(warnings.length > 0 && { warnings }) });
+			},
+		);
+
+		this.server.registerTool(
+			"get_strength_sessions",
+			{
+				description:
+					"Strength training sessions for [start_date, end_date] inclusive, as recorded by the " +
+					"Garmin watch and synced nightly, so today's session normally appears tomorrow. Each " +
+					"session lists its working sets grouped into exercises, in the order they were done. " +
+					"Dates are 6am-Toronto days of the session's start, the same rule the nutrition tools " +
+					"use; `start_local` is the watch's own clock in `time_zone`, which follows the wearer " +
+					"when travelling. Every exercise has a `label_source`. `workout` means the set was done " +
+					"from a planned Garmin workout and the label is exact. `detected` means the watch " +
+					"guessed the exercise from wrist motion, and that guess is OFTEN WRONG: report it as " +
+					"what the watch recorded, never as fact, and treat `UNKNOWN` as unidentified. Reps and " +
+					"weights are entered by hand and are reliable either way. Weights are given in both " +
+					"`weight_kg` and `weight_lb`; a set with neither is bodyweight or had no weight " +
+					"entered, which is not zero. `volume_kg` is reps x weight summed over the sets that " +
+					"have both. `feel` (0-100, higher is stronger) and `effort` (1-10) are the wearer's " +
+					"own answers at the end of the session, absent when not answered. A set added by hand " +
+					"in Garmin Connect is listed last, whenever it was performed. A session missing from " +
+					"the results means none was recorded, and a field missing from a session or set means " +
+					"that value is unavailable; neither is a zero. Sessions are read-only here.",
+				inputSchema: {
+					start_date: dateSchema,
+					end_date: dateSchema,
+				},
+			},
+			async ({ start_date, end_date }) => {
+				const sessions = await getStrengthSessions(this.db, start_date, end_date);
+				return json({ count: sessions.length, sessions });
 			},
 		);
 

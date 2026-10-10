@@ -1,11 +1,18 @@
-"""D1 REST client: parameterized UPSERT of a sleep row, keyed on logical_date."""
+"""D1 REST client: parameterized upserts for the tables this sync writes.
+
+Every statement names its columns, and every column named is Garmin's. Rows in these tables
+can carry columns another writer owns, so nothing here replaces a row wholesale.
+"""
 
 from __future__ import annotations
+
+import json
 
 import httpx
 
 from .config import D1Config
 from .extract import SleepRow
+from .strength import SessionRow, SetRow
 
 _COLUMNS = (
     "logical_date",
@@ -68,6 +75,70 @@ def _row_params(row: SleepRow) -> list[object]:
     return [d[c] for c in _COLUMNS]
 
 
+_SESSION_COLUMNS = (
+    "activity_id",
+    "logical_date",
+    "start_gmt",
+    "start_local",
+    "time_zone",
+    "name",
+    "duration_s",
+    "avg_hr",
+    "max_hr",
+    "calories",
+    "garmin_workout_id",
+    "feel",
+    "effort",
+    "logged_at",
+    "source",
+)
+
+# `start_gmt` identifies a set within its session; the rest are refreshed on conflict.
+_SET_COLUMNS = (
+    "start_gmt",
+    "duration_s",
+    "rest_after_s",
+    "reps",
+    "weight_g",
+    "garmin_category",
+    "garmin_exercise",
+    "garmin_probability",
+    "wkt_step_index",
+)
+
+
+def build_session_upsert_sql() -> str:
+    placeholders = ", ".join("?" for _ in _SESSION_COLUMNS)
+    set_clause = ", ".join(f"{c} = excluded.{c}" for c in _SESSION_COLUMNS if c != "activity_id")
+    return (
+        f"INSERT INTO strength_sessions ({', '.join(_SESSION_COLUMNS)}) VALUES ({placeholders}) "
+        f"ON CONFLICT(activity_id) DO UPDATE SET {set_clause}"
+    )
+
+
+def build_sets_upsert_sql() -> str:
+    """Upsert every set of one session from a single JSON array parameter.
+
+    One statement and two parameters whatever the set count, so D1's 100-bound-parameter limit
+    never applies. `WHERE true` is what lets SQLite parse ON CONFLICT after a SELECT.
+    """
+    values = ", ".join(f"json_extract(value, '$.{c}')" for c in _SET_COLUMNS)
+    set_clause = ", ".join(f"{c} = excluded.{c}" for c in _SET_COLUMNS if c != "start_gmt")
+    return (
+        f"INSERT INTO strength_sets (activity_id, {', '.join(_SET_COLUMNS)}) "
+        f"SELECT ?, {values} FROM json_each(?) WHERE true "
+        f"ON CONFLICT(activity_id, start_gmt) DO UPDATE SET {set_clause}"
+    )
+
+
+def build_sets_prune_sql() -> str:
+    """Delete the stored sets of one session that are absent from Garmin's list."""
+    return (
+        "DELETE FROM strength_sets WHERE activity_id = ? "
+        "AND start_gmt NOT IN (SELECT value FROM json_each(?))"
+    )
+
+
 class D1Client:
     def __init__(self, cfg: D1Config, *, timeout: float = 30.0):
         self._cfg = cfg
@@ -75,7 +146,25 @@ class D1Client:
 
     def upsert_sleep(self, row: SleepRow) -> dict:
         """Upsert one sleep row. Raises on HTTP error or a D1 `success: false` response."""
-        body = {"sql": build_upsert_sql(), "params": _row_params(row)}
+        return self._query(build_upsert_sql(), _row_params(row))
+
+    def upsert_strength(self, session: SessionRow, sets: list[SetRow]) -> None:
+        """Upsert a session, upsert its sets, then drop stored sets absent from Garmin's list.
+
+        A session whose set list came back empty keeps whatever sets are stored: an empty list
+        is more likely a bad response than a session with every set deleted.
+        """
+        row = session.as_dict()
+        self._query(build_session_upsert_sql(), [row[c] for c in _SESSION_COLUMNS])
+        if not sets:
+            return
+        payload = json.dumps([s.as_dict() for s in sets])
+        self._query(build_sets_upsert_sql(), [session.activity_id, payload])
+        kept = json.dumps([s.start_gmt for s in sets])
+        self._query(build_sets_prune_sql(), [session.activity_id, kept])
+
+    def _query(self, sql: str, params: list[object]) -> dict:
+        body = {"sql": sql, "params": params}
         headers = {
             "Authorization": f"Bearer {self._cfg.api_token}",
             "Content-Type": "application/json",
