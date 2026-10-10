@@ -85,7 +85,7 @@ re-sync. A naive whole-row upsert from either side would silently destroy the ot
 - GitHub OAuth via
   [`@cloudflare/workers-oauth-provider`](https://www.npmjs.com/package/@cloudflare/workers-oauth-provider),
   gated to an allowlist
-- Python 3.10 + [`garminconnect`](https://github.com/cyberjunky/python-garminconnect) for the
+- Python 3.13 + [`garminconnect`](https://github.com/cyberjunky/python-garminconnect) for the
   sync. Garmin's auth needs `curl_cffi` browser impersonation, which is why that half cannot run
   in a Worker.
 

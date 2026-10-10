@@ -8,22 +8,35 @@ on:
     # against Toronto local twice a year at DST.
     - cron: "0 14 * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Extract and print rows without writing to D1
+        type: boolean
+        default: false
+
+# A manual run and the scheduled run both rehydrate the same Garmin session from R2, and a
+# refresh can rotate it, so they queue rather than overlap.
+concurrency:
+  group: garmin-sync
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: garmin-sync
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      # Python comes from garmin-sync/.python-version, dependencies from uv.lock.
+      - uses: astral-sh/setup-uv@v10.3.0
         with:
-          python-version: "3.10"
+          working-directory: garmin-sync
 
       - name: Install dependencies
-        run: pip install -e .
+        run: uv sync --locked
 
       - name: Run sync
         env:
@@ -34,4 +47,10 @@ jobs:
           LIFEHUB_D1_API_TOKEN: ${{ secrets.LIFEHUB_D1_API_TOKEN }}
           LIFEHUB_R2_BUCKET: ${{ secrets.LIFEHUB_R2_BUCKET }}
           LIFEHUB_R2_API_TOKEN: ${{ secrets.LIFEHUB_R2_API_TOKEN }}
-        run: garmin-sync --backfill 3
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            uv run --no-sync garmin-sync --backfill 3 --dry-run
+          else
+            uv run --no-sync garmin-sync --backfill 3
+          fi

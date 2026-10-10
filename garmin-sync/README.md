@@ -35,12 +35,15 @@ here); nothing is ever written at bucket root.
 
 ```sh
 cd garmin-sync
-python3 -m venv .venv --copies
+uv sync --locked --extra dev             # Python from .python-version, packages from uv.lock
 source .venv/bin/activate
-pip install --upgrade -e '.[dev]'        # installs the package + pytest/ruff
 
 cp .env.example .env                     # fill in Garmin + Cloudflare D1/R2 creds
 ```
+
+Dependencies are pinned in `uv.lock`, and CI installs from it, so the unattended sync only
+changes when the lockfile does. After editing `pyproject.toml`, run `uv lock` and commit the
+result.
 
 `.env` needs (see `.env.example`):
 - `GARMIN_EMAIL`, `GARMIN_PASSWORD`

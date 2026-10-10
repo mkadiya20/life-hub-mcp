@@ -6,7 +6,7 @@ No main block -> None (missing night, no row). Absent field -> None (NULL), neve
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .logical_date import (
     bedtime_offset_min,
@@ -143,6 +143,6 @@ def extract_sleep_row(raw: dict | None, hrv: dict | None = None) -> SleepRow | N
         hrv_weekly_avg=_as_float(hrv_summary.get("weeklyAvg")),
         hrv_status=hrv_summary.get("status"),
         melatonin_mg=None,
-        logged_at=datetime.now(timezone.utc).isoformat(),
+        logged_at=datetime.now(UTC).isoformat(),
         source="garmin",
     )
