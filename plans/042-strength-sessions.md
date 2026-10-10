@@ -44,16 +44,27 @@ The issue assumed "the set's position within the session". The data says otherwi
 
 | Candidate | Finding across 23 sessions, 238 working sets |
 |---|---|
-| Garmin's `messageIndex` | **Null on every row in 5 sessions**, all from July. Unusable |
+| Garmin's `messageIndex` | **Null on every row in 5 sessions**, all from July. Editing a session in Garmin Connect nulls it on every row. Unusable |
 | Ordinal position among working sets | Always derivable, but deleting a set in Garmin Connect renumbers every later one, so anything keyed to it would silently attach to the wrong set |
 | Set start time (`startTime`, GMT) | Present and unique on every working set |
 
 **Chosen: `(activity_id, start_gmt)`.** A start time comes from the watch and names the same
 physical set whatever happens around it.
 
-Still unverified: that editing a set's reps or weight in Garmin Connect leaves `startTime`
-alone, and what a set *added* in the app carries. Step 1 below tests both before any schema
-exists.
+**Verified 2026-10-10** by editing the 2026-09-30 session in Garmin Connect (one set's reps
+changed, one set added) and diffing a fresh pull against the saved payload:
+
+- Every existing row kept its `startTime`, the edited set included.
+- `messageIndex` went from 0..24 to null on **every** row. That is what happened to the five
+  July sessions: they were edited in the app.
+- The added set got a unique `startTime`, but it is the phone's wall-clock time when the set
+  was added (`2026-10-10T17:50:57.554`, IST written into the GMT field, ten days after the
+  session), with fractional seconds, null reps and weight, and no `wktStepIndex`. It keys
+  cleanly and sorts last. Its time says nothing about when it was performed.
+- The three bodyweight sets' `weight` changed from `null` to **`-1.0`**. Garmin has three
+  spellings for "no load": `null`, `0` and `-1`.
+- The trailing REST row disappeared and `summaryDTO.activeSets` went 12 → 13. The list
+  record's `totalSets` counts working sets (13); `summaryDTO.totalSets` counts every row (25).
 
 ### 3. Rest rows
 
@@ -101,7 +112,7 @@ CREATE TABLE strength_sets (
   duration_s          REAL,
   rest_after_s        REAL,
   reps                INTEGER,              -- NULL when Garmin recorded 0 or none
-  weight_g            REAL,                 -- grams as sent; NULL for 0 or none
+  weight_g            REAL,                 -- grams as sent; NULL for none, 0 or negative
   garmin_category     TEXT,                 -- exercises[0].category, may be 'UNKNOWN'
   garmin_exercise     TEXT,                 -- exercises[0].name, often NULL
   garmin_probability  REAL,
@@ -121,7 +132,8 @@ Sets are ordered by `start_gmt`; no ordinal is stored.
 - **`logical_date.py`** gains the 6am-Toronto rule for an instant, with the same cases as
   `tests/logical-date.test.ts` (both DST days, the 05:59/06:00 edge).
 - **`strength.py`** (new): `extract_session(activity, sets, detail) -> (SessionRow, [SetRow])`,
-  pure. Filters to ACTIVE rows, folds rests, maps 0 to `None` for reps and weight.
+  pure. Filters to ACTIVE rows, folds rests, maps reps of 0 and weights of 0 or below to
+  `None`, and parses start times with or without fractional seconds.
 - **`garmin.py`**: three read wrappers (activity list by date, exercise sets, activity detail).
 - **`archive.py`**: `garmin-sync/raw-activities/<activity_id>.json.gz`, holding the list record,
   the sets and the detail together, so one object re-extracts one session.
@@ -154,9 +166,7 @@ Call budget per night: one list call, plus two per strength session in the windo
 
 ## Sequencing
 
-1. **Verify the set key.** Edit one set's reps in Garmin Connect, add one set by hand, re-pull
-   that session and diff against the saved payload. If `startTime` moves or is absent on the
-   added set, stop and revisit approach 2 before writing the migration.
+1. **Verify the set key.** Done 2026-10-10; see approach 2. The key holds.
 2. **Migration 0008**, applied locally, then remotely. It only creates tables.
 3. **Sync PR:** date rule, extraction, archive, D1 writes, the two-step run, the workflow input.
    Checked with a `dry_run` dispatch from the branch before merge.
@@ -194,7 +204,8 @@ Tests added:
 
 - Extraction from trimmed inline payloads in the shape of real ones, as `test_extract.py` does
   for sleep: a freestyle session, a session done from a workout, null `messageIndex`,
-  consecutive rests, zero and null weight, zero reps.
+  consecutive rests, null, zero and `-1` weight, zero reps, and a set added in the app (start
+  time after the session, fractional seconds, null reps).
 - The 6am rule, including a session whose `startTimeLocal` is in IST and one starting after
   midnight GMT that belongs to the previous Toronto day.
 - Upsert and prune SQL: assignment lists are Garmin-owned columns only; chunking stays under
@@ -205,5 +216,5 @@ Tests added:
   absent, and `get_entries` returning no strength rows.
 
 Against real data, after the import: 23 sessions and 238 sets as of 2026-09-30 plus anything
-since, per-session set counts equal to Garmin's `totalSets`, and the 2026-09-30 session showing
-twelve `workout`-labelled sets with `feel` 75 and `effort` 30.
+since, per-session set counts equal to the list record's `totalSets`, and the 2026-09-30 session
+showing twelve `workout`-labelled sets with `feel` 75 and `effort` 30.
