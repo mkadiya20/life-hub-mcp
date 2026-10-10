@@ -5,7 +5,12 @@
  * delete would be undone by the next sync.
  *
  * Nothing derived is stored. Set counts, rep totals and volume are worked out here.
+ *
+ * A session's sets have one owner at a time. The sync writes them until the session is reviewed;
+ * from then on a review writes over Garmin's values and the sync skips them. That is why every
+ * write here sets `reviewed_at`, and only reopening clears it.
  */
+import { isGarminCategory, isGarminExercise } from "@/garmin-exercises";
 import type { Row, TableSchema } from "@/rows";
 import { numOrNull, strOrNull } from "@/rows";
 
@@ -14,11 +19,14 @@ const GRAMS_PER_LB = 453.59237;
 
 /**
  * Where an exercise label came from. A set done from a Garmin workout step carries the exercise
- * the workout named. Any other label is the watch's guess from wrist motion, and is often wrong.
+ * the workout named. In a reviewed session every other label has been confirmed or corrected by
+ * the wearer. Otherwise it is the watch's guess from wrist motion, and is often wrong.
  */
-export type LabelSource = "workout" | "detected";
+export type LabelSource = "workout" | "confirmed" | "detected";
 
 export interface StrengthSet {
+	/** The set's `start_gmt`: its key within the session, and what a correction points at. */
+	set_id: string;
 	reps?: number;
 	weight_kg?: number;
 	weight_lb?: number;
@@ -50,6 +58,10 @@ export interface StrengthSession {
 	from_workout: boolean;
 	feel?: number;
 	effort?: number;
+	reviewed: boolean;
+	/** Not reviewed, and at least one label is the watch's guess. */
+	needs_review: boolean;
+	note?: string;
 	exercises: StrengthExercise[];
 	set_count: number;
 	total_reps?: number;
@@ -65,6 +77,7 @@ const round = (value: number, places: number): number => Number(value.toFixed(pl
 function setFromRow(row: Row): StrengthSet {
 	const grams = numOrNull(row.weight_g);
 	return present({
+		set_id: String(row.start_gmt),
 		reps: numOrNull(row.reps),
 		weight_kg: grams === undefined ? undefined : round(grams / GRAMS_PER_KG, 2),
 		weight_lb: grams === undefined ? undefined : round(grams / GRAMS_PER_LB, 1),
@@ -79,7 +92,7 @@ function sum(values: (number | undefined)[]): number | undefined {
 }
 
 /** Consecutive sets sharing a label are one exercise; the same label later is a new one. */
-export function groupExercises(setRows: Row[]): StrengthExercise[] {
+export function groupExercises(setRows: Row[], reviewed = false): StrengthExercise[] {
 	const groups: {
 		category?: string;
 		exercise?: string;
@@ -90,8 +103,9 @@ export function groupExercises(setRows: Row[]): StrengthExercise[] {
 	for (const row of setRows) {
 		const category = strOrNull(row.garmin_category);
 		const exercise = strOrNull(row.garmin_exercise);
+		const guessed: LabelSource = reviewed ? "confirmed" : "detected";
 		const labelSource: LabelSource =
-			numOrNull(row.wkt_step_index) === undefined ? "detected" : "workout";
+			numOrNull(row.wkt_step_index) === undefined ? guessed : "workout";
 
 		const last = groups[groups.length - 1];
 		const sameExercise =
@@ -126,7 +140,8 @@ export function groupExercises(setRows: Row[]): StrengthExercise[] {
 }
 
 export function strengthSessionFromRows(session: Row, setRows: Row[]): StrengthSession {
-	const exercises = groupExercises(setRows);
+	const reviewed = strOrNull(session.reviewed_at) !== undefined;
+	const exercises = groupExercises(setRows, reviewed);
 	// Garmin stores effort as 10–100 in steps of 10; the watch asks on a 1–10 scale.
 	const effort = numOrNull(session.effort);
 	return {
@@ -147,17 +162,35 @@ export function strengthSessionFromRows(session: Row, setRows: Row[]): StrengthS
 			feel: numOrNull(session.feel),
 			effort: effort === undefined ? undefined : effort / 10,
 		}),
+		reviewed,
+		needs_review: !reviewed && exercises.some((e) => e.label_source === "detected"),
+		...present({ note: strOrNull(session.note) }),
 		exercises,
 		set_count: setRows.length,
 		...present({ total_reps: sum(exercises.map((e) => e.total_reps)) }),
 	};
 }
 
-/** Sessions whose `logical_date` falls in [startDate, endDate], oldest first, with their sets. */
+function attachSets(sessions: Row[], sets: Row[]): StrengthSession[] {
+	const setsBySession = new Map<number, Row[]>();
+	for (const row of sets) {
+		const id = Number(row.activity_id);
+		setsBySession.set(id, [...(setsBySession.get(id) ?? []), row]);
+	}
+	return sessions.map((s) =>
+		strengthSessionFromRows(s, setsBySession.get(Number(s.activity_id)) ?? []),
+	);
+}
+
+/**
+ * Sessions whose `logical_date` falls in [startDate, endDate], oldest first, with their sets.
+ * `needsReviewOnly` keeps the ones still waiting for a review.
+ */
 export async function getStrengthSessions(
 	db: D1Database,
 	startDate: string,
 	endDate: string,
+	needsReviewOnly = false,
 ): Promise<StrengthSession[]> {
 	const [sessions, sets] = await Promise.all([
 		db
@@ -176,14 +209,159 @@ export async function getStrengthSessions(
 			.all<Row>(),
 	]);
 
-	const setsBySession = new Map<number, Row[]>();
-	for (const row of sets.results) {
-		const id = Number(row.activity_id);
-		setsBySession.set(id, [...(setsBySession.get(id) ?? []), row]);
+	const all = attachSets(sessions.results, sets.results);
+	return needsReviewOnly ? all.filter((s) => s.needs_review) : all;
+}
+
+/** One session with its sets, or undefined when Life Hub has no such activity. */
+export async function getStrengthSession(
+	db: D1Database,
+	activityId: number,
+): Promise<StrengthSession | undefined> {
+	const [sessions, sets] = await Promise.all([
+		db.prepare("SELECT * FROM strength_sessions WHERE activity_id = ?").bind(activityId).all<Row>(),
+		db
+			.prepare("SELECT * FROM strength_sets WHERE activity_id = ? ORDER BY start_gmt")
+			.bind(activityId)
+			.all<Row>(),
+	]);
+	return attachSets(sessions.results, sets.results)[0];
+}
+
+export type WeightUnit = "lb" | "kg";
+
+/** One change applied to every set named in `set_ids`. Fields left out are left as they are. */
+export interface SetCorrection {
+	set_ids: string[];
+	/** A Garmin category. Given alone, it clears the exercise within it. */
+	category?: string;
+	exercise?: string;
+	reps?: number;
+	/** In `unit`. `null` clears the weight, for a bodyweight set recorded with one. */
+	weight?: number | null;
+	unit?: WeightUnit;
+}
+
+export interface StrengthReview {
+	corrections?: SetCorrection[];
+	/** An empty note clears the stored one. */
+	note?: string;
+}
+
+/** The columns one correction writes, or a thrown reason it cannot be applied. */
+function correctionColumns(correction: SetCorrection): Row {
+	const { category, exercise, reps, weight, unit } = correction;
+	const columns: Row = {};
+
+	if (category === undefined && exercise !== undefined) {
+		throw new Error(`Exercise ${exercise} needs its category`);
 	}
-	return sessions.results.map((s) =>
-		strengthSessionFromRows(s, setsBySession.get(Number(s.activity_id)) ?? []),
+	if (category !== undefined) {
+		if (!isGarminCategory(category)) {
+			throw new Error(`Not a Garmin exercise category: ${category}`);
+		}
+		if (!isGarminExercise(category, exercise)) {
+			throw new Error(`Garmin has no exercise ${exercise} in category ${category}`);
+		}
+		columns.garmin_category = category;
+		columns.garmin_exercise = exercise ?? null;
+		// Garmin's confidence described the label this one replaces.
+		columns.garmin_probability = null;
+	}
+
+	if (reps !== undefined) {
+		if (!Number.isInteger(reps) || reps <= 0)
+			throw new Error("Reps must be a whole number above 0");
+		columns.reps = reps;
+	}
+
+	if (weight === null) {
+		columns.weight_g = null;
+	} else if (weight !== undefined) {
+		if (unit === undefined) throw new Error("A weight needs its unit, lb or kg");
+		if (!(weight > 0)) throw new Error("A weight must be above 0; pass null for no weight");
+		columns.weight_g = Math.round(weight * (unit === "lb" ? GRAMS_PER_LB : GRAMS_PER_KG));
+	}
+
+	if (Object.keys(columns).length === 0) {
+		throw new Error("A correction has to change the exercise, the reps or the weight");
+	}
+	return columns;
+}
+
+async function storedSetIds(db: D1Database, activityId: number): Promise<Set<string> | undefined> {
+	const [sessions, sets] = await Promise.all([
+		db
+			.prepare("SELECT activity_id FROM strength_sessions WHERE activity_id = ?")
+			.bind(activityId)
+			.all<Row>(),
+		db
+			.prepare("SELECT start_gmt FROM strength_sets WHERE activity_id = ?")
+			.bind(activityId)
+			.all<Row>(),
+	]);
+	if (sessions.results.length === 0) return undefined;
+	return new Set(sets.results.map((r) => String(r.start_gmt)));
+}
+
+/**
+ * Correct a session's sets, save its note and mark it reviewed, as one batch. Nothing is written
+ * unless every correction is valid. A review with no corrections confirms the session as recorded.
+ */
+export async function reviewStrengthSession(
+	db: D1Database,
+	activityId: number,
+	review: StrengthReview,
+): Promise<void> {
+	const known = await storedSetIds(db, activityId);
+	if (known === undefined) throw new Error(`Strength session not found: ${activityId}`);
+
+	const corrections = review.corrections ?? [];
+	const updates = corrections.map((correction) => {
+		if (correction.set_ids.length === 0) throw new Error("A correction has to name its sets");
+		for (const id of correction.set_ids) {
+			if (!known.has(id)) throw new Error(`Session ${activityId} has no set ${id}`);
+		}
+		return { setIds: correction.set_ids, columns: correctionColumns(correction) };
+	});
+
+	const statements = updates.map(({ setIds, columns }) =>
+		db
+			.prepare(
+				`UPDATE strength_sets SET ${Object.keys(columns)
+					.map((c) => `${c} = ?`)
+					.join(", ")} ` +
+					"WHERE activity_id = ? AND start_gmt IN (SELECT value FROM json_each(?))",
+			)
+			.bind(...Object.values(columns), activityId, JSON.stringify(setIds)),
 	);
+
+	const reviewedAt = new Date().toISOString();
+	if (review.note === undefined) {
+		statements.push(
+			db
+				.prepare("UPDATE strength_sessions SET reviewed_at = ? WHERE activity_id = ?")
+				.bind(reviewedAt, activityId),
+		);
+	} else {
+		const note = review.note.trim();
+		statements.push(
+			db
+				.prepare("UPDATE strength_sessions SET reviewed_at = ?, note = ? WHERE activity_id = ?")
+				.bind(reviewedAt, note === "" ? null : note, activityId),
+		);
+	}
+
+	await db.batch(statements);
+}
+
+/** Hand a session's sets back to the sync. Returns false when there is no such session. */
+export async function reopenStrengthSession(db: D1Database, activityId: number): Promise<boolean> {
+	const result = await db
+		.prepare("UPDATE strength_sessions SET reviewed_at = NULL WHERE activity_id = ?")
+		.bind(activityId)
+		.run();
+	return result.meta.changes > 0;
 }
 
 export const strengthSchema: TableSchema = {
@@ -222,6 +400,12 @@ export const strengthSchema: TableSchema = {
 		},
 		{ name: "logged_at", type: "TEXT", note: "UTC ISO 8601 of the sync run that last wrote it" },
 		{ name: "source", type: "TEXT", note: "always 'garmin'" },
+		{ name: "note", type: "TEXT", note: "the wearer's own words on the session; NULL if none" },
+		{
+			name: "reviewed_at",
+			type: "TEXT",
+			note: "UTC ISO 8601 of the review; NULL = not reviewed. Once set, the session's sets hold the wearer's corrections and the sync leaves them alone",
+		},
 	],
 	children: [
 		{
@@ -246,14 +430,14 @@ export const strengthSchema: TableSchema = {
 				{
 					name: "garmin_category",
 					type: "TEXT",
-					note: "movement family, e.g. BENCH_PRESS; 'UNKNOWN' when the watch could not tell",
+					note: "movement family, e.g. BENCH_PRESS; 'UNKNOWN' when the watch could not tell. Corrected in place by a review",
 				},
 				{ name: "garmin_exercise", type: "TEXT", note: "variant within the category; often NULL" },
 				{ name: "garmin_probability", type: "REAL" },
 				{
 					name: "wkt_step_index",
 					type: "INTEGER",
-					note: "non-NULL when the set came from a workout step, which makes its label exact; NULL means the label is the watch's guess",
+					note: "non-NULL when the set came from a workout step, which makes its label exact; NULL means the label is the watch's guess unless the session is reviewed",
 				},
 			],
 		},

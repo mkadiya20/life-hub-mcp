@@ -27,7 +27,13 @@ import {
 	nightFor,
 } from "@/sleep-diary";
 import { deleteEntry, getEntry, insertEntry, listEntries, updateEntry } from "@/store";
-import { getStrengthSessions } from "@/strength";
+import { searchGarminExercises } from "@/garmin-exercises";
+import {
+	getStrengthSession,
+	getStrengthSessions,
+	reopenStrengthSession,
+	reviewStrengthSession,
+} from "@/strength";
 
 const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
@@ -225,24 +231,105 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"when travelling. Every exercise has a `label_source`. `workout` means the set was done " +
 					"from a planned Garmin workout and the label is exact. `detected` means the watch " +
 					"guessed the exercise from wrist motion, and that guess is OFTEN WRONG: report it as " +
-					"what the watch recorded, never as fact, and treat `UNKNOWN` as unidentified. Reps and " +
-					"weights are entered by hand and are reliable either way. Weights are given in both " +
+					"what the watch recorded, never as fact, and treat `UNKNOWN` as unidentified. " +
+					"`confirmed` means the wearer has reviewed the session, so the label is theirs. " +
+					"`needs_review` marks a session that is not reviewed and has at least one detected " +
+					"label; `needs_review_only` returns just those. Reps and weights are entered by hand " +
+					"and are usually right, though a weight is sometimes forgotten or a rep count " +
+					"mistyped. Each set has a `set_id`, which `review_strength_session` takes. Weights are given in both " +
 					"`weight_kg` and `weight_lb`; a set with neither is bodyweight or had no weight " +
 					"entered, which is not zero. `volume_kg` is reps x weight summed over the sets that " +
 					"have both. `feel` (0-100, higher is stronger) and `effort` (1-10) are the wearer's " +
 					"own answers at the end of the session, absent when not answered. A set added by hand " +
 					"in Garmin Connect is listed last, whenever it was performed. A session missing from " +
 					"the results means none was recorded, and a field missing from a session or set means " +
-					"that value is unavailable; neither is a zero. Sessions are read-only here.",
+					"that value is unavailable; neither is a zero. `note` is the wearer's own words.",
 				inputSchema: {
 					start_date: dateSchema,
 					end_date: dateSchema,
+					needs_review_only: z.boolean().optional(),
 				},
 			},
-			async ({ start_date, end_date }) => {
-				const sessions = await getStrengthSessions(this.db, start_date, end_date);
+			async ({ start_date, end_date, needs_review_only }) => {
+				const sessions = await getStrengthSessions(
+					this.db,
+					start_date,
+					end_date,
+					needs_review_only ?? false,
+				);
 				return json({ count: sessions.length, sessions });
 			},
+		);
+
+		this.server.registerTool(
+			"review_strength_session",
+			{
+				description:
+					"Review one strength session with the wearer: correct what was recorded wrongly, save " +
+					"a note, and mark the session reviewed. Read the session with `get_strength_sessions` " +
+					"first and show it as exercises and sets. Point out what looks wrong before asking: " +
+					"detected or `UNKNOWN` labels, a set with no weight among sets that have one, a rep " +
+					"count far from its neighbours. Never guess a correction; ask. Each correction names " +
+					"the `set_ids` it applies to and any of: `category` with an optional `exercise` (Garmin " +
+					"catalog names, found with `search_strength_exercises`; a category alone is a valid " +
+					"label and clears the exercise), `reps`, and `weight` with its `unit` exactly as the " +
+					"wearer said it (`weight: null` records no added weight). Fields left out are " +
+					"unchanged, and sets not named are confirmed as recorded. `note` is the wearer's own " +
+					"words on how the session went; an empty string clears it. Corrections overwrite what " +
+					"Garmin recorded, and ANY call marks the session reviewed, after which the nightly " +
+					"sync stops updating its sets, so later edits in Garmin Connect will not appear. Call " +
+					"with no corrections to confirm a session as recorded. Nothing is saved if any part is " +
+					"invalid. Sets cannot be added or removed here; that is done in Garmin Connect before " +
+					"the review. `reopen: true`, given alone, undoes the reviewed mark so the sync takes " +
+					"the sets back: Garmin's values return on the next nightly sync if the session is " +
+					"under 7 days old, and an older one needs a manual re-import. Returns the session as " +
+					"it now reads.",
+				inputSchema: {
+					activity_id: z.number().int(),
+					corrections: z
+						.array(
+							z.object({
+								set_ids: z.array(z.string()).min(1),
+								category: z.string().optional(),
+								exercise: z.string().optional(),
+								reps: z.number().int().positive().optional(),
+								weight: z.number().positive().nullable().optional(),
+								unit: z.enum(["lb", "kg"]).optional(),
+							}),
+						)
+						.optional(),
+					note: z.string().optional(),
+					reopen: z.boolean().optional(),
+				},
+			},
+			async ({ activity_id, corrections, note, reopen }) => {
+				if (reopen) {
+					if (corrections !== undefined || note !== undefined) {
+						throw new Error("`reopen` is given alone, without corrections or a note");
+					}
+					if (!(await reopenStrengthSession(this.db, activity_id))) {
+						throw new Error(`Strength session not found: ${activity_id}`);
+					}
+				} else {
+					await reviewStrengthSession(this.db, activity_id, { corrections, note });
+				}
+				return json({ session: await getStrengthSession(this.db, activity_id) });
+			},
+		);
+
+		this.server.registerTool(
+			"search_strength_exercises",
+			{
+				description:
+					"Find the Garmin catalog name for an exercise, for `review_strength_session`. Give a " +
+					"few plain words (`lat pulldown`, `dumbbell bench`); every word must appear in the " +
+					"category or exercise name. Returns matching `categories` and `exercises` as " +
+					"category + exercise pairs, shortest names first. The catalog is Garmin's and has " +
+					"gaps, especially for machines: when nothing fits, use the category alone or the " +
+					"nearest exercise, tell the wearer which, and put the detail in the session note.",
+				inputSchema: { query: z.string().min(1) },
+			},
+			async ({ query }) => json(searchGarminExercises(query)),
 		);
 
 		this.server.registerTool(

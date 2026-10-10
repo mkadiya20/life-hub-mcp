@@ -1,8 +1,9 @@
-"""The strength writes, run for real against SQLite with the migration applied.
+"""The strength writes, run for real against SQLite with the migrations applied.
 
-What is pinned here is ownership. Later work adds columns to these tables that Garmin does not
-own, and D1 enforces ON DELETE CASCADE, so the three statements below are the ones that could
-destroy that data: an upsert that replaced a row, or a prune that deleted more than it should.
+What is pinned here is ownership. The Worker's review tool owns `note` and `reviewed_at`, and
+owns a session's sets once it is reviewed. D1 enforces ON DELETE CASCADE, so the three
+statements below are the ones that could destroy that data: an upsert that replaced a row, a
+prune that deleted more than it should, or a set write that reached a reviewed session.
 """
 
 import sqlite3
@@ -14,7 +15,8 @@ from garmin_sync.config import D1Config
 from garmin_sync.d1 import D1Client, build_session_upsert_sql, build_sets_upsert_sql
 from garmin_sync.strength import SessionRow, SetRow
 
-MIGRATION = Path(__file__).resolve().parents[2] / "migrations" / "0008_strength.sql"
+MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
+STRENGTH_MIGRATIONS = ("0008_strength.sql", "0009_strength_review.sql")
 
 
 class SqliteD1(D1Client):
@@ -35,10 +37,8 @@ class SqliteD1(D1Client):
 def d1() -> SqliteD1:
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(MIGRATION.read_text())
-    # Stand-ins for columns a later writer will own.
-    conn.execute("ALTER TABLE strength_sessions ADD COLUMN user_note TEXT")
-    conn.execute("ALTER TABLE strength_sets ADD COLUMN user_exercise TEXT")
+    for name in STRENGTH_MIGRATIONS:
+        conn.executescript((MIGRATIONS / name).read_text())
     return SqliteD1(conn)
 
 
@@ -141,40 +141,91 @@ def test_an_empty_set_list_leaves_stored_sets_alone(d1):
     assert [s.split()[0] for s in d1.statements[before:]] == ["INSERT"]  # the session only
 
 
-def test_a_resync_never_touches_columns_garmin_does_not_own(d1):
-    d1.upsert_strength(_session(), [_set(A), _set(B)])
-    d1.conn.execute("UPDATE strength_sessions SET user_note = 'felt strong'")
+def _review(d1: SqliteD1, activity_id: int = 1) -> None:
     d1.conn.execute(
-        "UPDATE strength_sets SET user_exercise = 'cable crunch' WHERE start_gmt = ?", [A]
+        "UPDATE strength_sessions SET reviewed_at = '2026-10-02T00:00:00+00:00', "
+        "note = 'felt strong' WHERE activity_id = ?",
+        [activity_id],
     )
 
-    d1.upsert_strength(_session(name="Renamed"), [_set(A, reps=11), _set(B)])
 
-    assert _rows(d1, "SELECT name, user_note FROM strength_sessions") == [
-        ("Renamed", "felt strong")
+def test_a_resync_never_touches_the_review_columns(d1):
+    d1.upsert_strength(_session(), [_set(A)])
+    _review(d1)
+
+    d1.upsert_strength(_session(name="Renamed"), [_set(A)])
+
+    assert _rows(d1, "SELECT name, note, reviewed_at FROM strength_sessions") == [
+        ("Renamed", "felt strong", "2026-10-02T00:00:00+00:00")
     ]
-    assert _rows(d1, "SELECT reps, user_exercise FROM strength_sets WHERE start_gmt = ?", A) == [
-        (11, "cable crunch")
+
+
+def test_a_reviewed_session_keeps_its_corrected_sets(d1):
+    d1.upsert_strength(_session(), [_set(A, reps=12), _set(B)])
+    d1.conn.execute(
+        "UPDATE strength_sets SET reps = 10, garmin_category = 'ROW' WHERE start_gmt = ?", [A]
+    )
+    _review(d1)
+
+    d1.upsert_strength(_session(), [_set(A, reps=12), _set(B)])
+
+    assert _rows(d1, "SELECT reps, garmin_category FROM strength_sets WHERE start_gmt = ?", A) == [
+        (10, "ROW")
     ]
+
+
+def test_a_reviewed_session_gains_and_loses_no_sets(d1):
+    d1.upsert_strength(_session(), [_set(A), _set(B)])
+    _review(d1)
+
+    d1.upsert_strength(_session(), [_set(A), _set(C)])
+
+    assert _rows(d1, "SELECT start_gmt FROM strength_sets ORDER BY start_gmt") == [(A,), (B,)]
+
+
+def test_a_review_holds_only_its_own_session(d1):
+    d1.upsert_strength(_session(activity_id=1), [_set(A, reps=12)])
+    d1.upsert_strength(_session(activity_id=2), [_set(A, reps=12), _set(B)])
+    _review(d1, activity_id=1)
+
+    d1.upsert_strength(_session(activity_id=1), [_set(A, reps=5)])
+    d1.upsert_strength(_session(activity_id=2), [_set(A, reps=5)])
+
+    assert _rows(d1, "SELECT activity_id, start_gmt, reps FROM strength_sets ORDER BY 1, 2") == [
+        (1, A, 12),
+        (2, A, 5),
+    ]
+
+
+def test_reopening_a_session_hands_its_sets_back_to_garmin(d1):
+    d1.upsert_strength(_session(), [_set(A, reps=12)])
+    d1.conn.execute("UPDATE strength_sets SET reps = 10")
+    _review(d1)
+    d1.conn.execute("UPDATE strength_sessions SET reviewed_at = NULL")
+
+    d1.upsert_strength(_session(), [_set(A, reps=12)])
+
+    assert _rows(d1, "SELECT reps FROM strength_sets") == [(12,)]
 
 
 def test_a_resync_never_deletes_and_reinserts_a_session(d1):
-    """A replaced session row would cascade away every set, and anything attached to them."""
+    """A replaced session row would cascade away every set, and its review with it."""
     d1.upsert_strength(_session(), [_set(A)])
-    d1.conn.execute("UPDATE strength_sets SET user_exercise = 'kept'")
+    _review(d1)
 
     d1.upsert_strength(_session(duration_s=1.0), [_set(A)])
 
-    assert _rows(d1, "SELECT user_exercise FROM strength_sets") == [("kept",)]
+    assert _rows(d1, "SELECT note FROM strength_sessions") == [("felt strong",)]
+    assert _rows(d1, "SELECT COUNT(*) FROM strength_sets") == [(1,)]
     assert not any("REPLACE" in s.upper() for s in d1.statements)
     assert not any(s.startswith("DELETE FROM strength_sessions") for s in d1.statements)
 
 
-def test_the_set_upsert_takes_two_parameters_whatever_the_set_count(d1):
+def test_the_set_upsert_takes_three_parameters_whatever_the_set_count(d1):
     """D1 allows 100 bound parameters per statement; a long session must not approach it."""
     many = [_set(f"2026-09-30T15:{i:02d}:00+00:00") for i in range(60)]
     d1.upsert_strength(_session(), many)
 
-    assert build_sets_upsert_sql().count("?") == 2
+    assert build_sets_upsert_sql().count("?") == 3
     assert build_session_upsert_sql().count("?") < 100
     assert _rows(d1, "SELECT COUNT(*) FROM strength_sets") == [(60,)]

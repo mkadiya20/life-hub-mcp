@@ -42,6 +42,7 @@ describe("groupExercises", () => {
 		const [exercise] = groupExercises([setRow()]);
 
 		expect(exercise.sets[0]).toEqual({
+			set_id: "2026-09-30T14:32:03+00:00",
 			reps: 12,
 			weight_kg: 22.69,
 			weight_lb: 50,
@@ -83,6 +84,15 @@ describe("groupExercises", () => {
 		]);
 
 		expect(exercises.map((e) => e.label_source)).toEqual(["workout", "detected"]);
+	});
+
+	it("reads a guessed label as confirmed once the session is reviewed", () => {
+		const exercises = groupExercises(
+			[setRow({ wkt_step_index: 0 }), setRow({ wkt_step_index: null })],
+			true,
+		);
+
+		expect(exercises.map((e) => e.label_source)).toEqual(["workout", "confirmed"]);
 	});
 
 	it("keeps Garmin's UNKNOWN rather than inventing a label", () => {
@@ -140,12 +150,23 @@ describe("strengthSessionFromRows", () => {
 			from_workout: true,
 			feel: 75,
 			effort: 3,
+			reviewed: false,
+			needs_review: false,
 			exercises: [
 				{
 					category: "BENCH_PRESS",
 					exercise: "DUMBBELL_BENCH_PRESS",
 					label_source: "workout",
-					sets: [{ reps: 12, weight_kg: 22.69, weight_lb: 50, duration_s: 60, rest_after_s: 150 }],
+					sets: [
+						{
+							set_id: "2026-09-30T14:32:03+00:00",
+							reps: 12,
+							weight_kg: 22.69,
+							weight_lb: 50,
+							duration_s: 60,
+							rest_after_s: 150,
+						},
+					],
 					set_count: 1,
 					total_reps: 12,
 					volume_kg: 272.3,
@@ -175,6 +196,29 @@ describe("strengthSessionFromRows", () => {
 		}
 		expect(session.exercises).toEqual([]);
 		expect(session.set_count).toBe(0);
+	});
+
+	it("needs review while any label is the watch's guess", () => {
+		const session = strengthSessionFromRows(sessionRow, [
+			setRow(),
+			setRow({ wkt_step_index: null }),
+		]);
+
+		expect(session.needs_review).toBe(true);
+		expect(session.reviewed).toBe(false);
+	});
+
+	it("stops needing review, and carries its note, once reviewed", () => {
+		const session = strengthSessionFromRows(
+			{ ...sessionRow, reviewed_at: "2026-10-02T00:00:00.000Z", note: "shoulder felt off" },
+			[setRow({ wkt_step_index: null })],
+		);
+
+		expect(session.reviewed).toBe(true);
+		expect(session.needs_review).toBe(false);
+		expect(session.note).toBe("shoulder felt off");
+		expect(session.exercises[0].label_source).toBe("confirmed");
+		expect(session).not.toHaveProperty("reviewed_at");
 	});
 
 	it("does not expose sync provenance", () => {
@@ -227,6 +271,25 @@ describe("getStrengthSessions", () => {
 			["2026-09-29", "2026-09-30"],
 			["2026-09-29", "2026-09-30"],
 		]);
+	});
+
+	it("can return only the sessions waiting for a review", async () => {
+		const { db } = fakeDb({
+			sessions: [
+				{ ...sessionRow, activity_id: 1 },
+				{ ...sessionRow, activity_id: 2 },
+				{ ...sessionRow, activity_id: 3, reviewed_at: "2026-10-02T00:00:00.000Z" },
+			],
+			sets: [
+				setRow({ activity_id: 1 }),
+				setRow({ activity_id: 2, wkt_step_index: null }),
+				setRow({ activity_id: 3, wkt_step_index: null }),
+			],
+		});
+
+		const waiting = await getStrengthSessions(db, "2026-09-30", "2026-09-30", true);
+
+		expect(waiting.map((s) => s.activity_id)).toEqual([2]);
 	});
 
 	it("returns a session that has no sets", async () => {

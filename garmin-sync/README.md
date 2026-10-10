@@ -99,6 +99,10 @@ upsert its sets → prune stored sets absent from Garmin's list**. A set is keye
 survives an edit in Garmin Connect; Garmin's own `messageIndex` does not. Re-running is
 idempotent, and the 7-day window is what picks up a set corrected in the app after the fact.
 
+A session reviewed in Life Hub (`strength_sessions.reviewed_at` set by the Worker) keeps its
+sets as they are: the set upsert and the prune both skip it, because a review corrects sets by
+writing over Garmin's values. The session row's own Garmin columns still refresh.
+
 `--from-archive` re-extracts from the R2 gzip archive instead of calling Garmin — used to
 backfill newly-added columns onto already-captured nights. It backfills everything **except**
 the HRV columns (the archive holds only the sleep payload, not the HRV payload), which stay
