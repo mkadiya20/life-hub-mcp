@@ -68,6 +68,8 @@ are generic over the shared envelope.
 | `get_daily_totals` | read | Per-day nutrition rollups. |
 | `get_mock_stats` | read | Aggregate TCF mock performance. |
 | `get_strength_sessions` | read | Garmin strength sessions in a date range, sets grouped into exercises. |
+| `review_strength_session` | write | Correct a session's sets (exercise, reps, weight), add a note, mark it reviewed. |
+| `search_strength_exercises` | read | Look up Garmin's catalog name for an exercise. |
 | `delete_entry` | read | Delete by ULID + type. |
 
 Access is fail-closed: an authenticated GitHub user not in `ALLOWED_USERNAMES`

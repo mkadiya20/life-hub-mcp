@@ -35,8 +35,8 @@ the D1 database:
   time. Built on `src/daily-record.ts`, which supplies column-scoped upsert-by-date, range reads,
   NULL-dropping, column-scoped clear and delete-by-date. `sleep` and `sleep_diary` are the two.
 - **Synced sessions** — many per day, identified by the source system's own id (Garmin's
-  `activityId`) and written by the sync, not by a tool. `strength_sessions` and its
-  `strength_sets` are the one case, read through `src/strength.ts`.
+  `activityId`) and created by the sync, not by a tool. `strength_sessions` and its
+  `strength_sets` are the one case, read and reviewed through `src/strength.ts`.
 
 Events and daily records describe their fields the same way (`src/fields.ts` for events, the
 column lists for daily records), and all three appear in `src/catalog.ts`, which is the one list
@@ -57,6 +57,12 @@ Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_mis
   edited in Garmin Connect, and an ordinal renumbers when a set is deleted; the start time
   survives both. The sync upserts sets by that key and prunes stored ones absent from Garmin's list.
   It never deletes and rewrites a session, because the cascade would take every set with it.
+- **A strength session's sets have one owner at a time, decided by `reviewed_at`.** While it is
+  NULL the sync upserts and prunes them. A review (`review_strength_session`) corrects a set by
+  writing over Garmin's columns, so it always sets `reviewed_at`, and the sync's set statements
+  skip a session that has one. Garmin's original values then live only in Garmin and the R2
+  archive; reopening the session hands its sets back. The sync still refreshes the session
+  row's own Garmin columns and never writes `note` or `reviewed_at`.
 - **Totals are always DERIVED at read time, never stored as mutable aggregates.** This holds
   per entry as well as per day: a meal's macros are summed from `meal_items` on read, not kept
   on the header. A stored copy is what let the items drift out of agreement with their header
@@ -98,7 +104,9 @@ Writes are typed per entry type; reads are generic.
 | `log_sleep_diary` | wake-dated behavioural record; `attempted` required to open a night, everything else accretes |
 | `clear_sleep_diary` | nulls named diary fields and drops named interval kinds; `attempted` is not among them |
 | `delete_sleep_diary` | drops a diary night and its intervals; leaves the `sleep` row alone |
-| `get_strength_sessions` | Garmin strength sessions with sets grouped into exercises, 6am-dated. Read-only. `label_source` says whether a label came from a workout step (exact) or the watch's motion detection (often wrong) |
+| `get_strength_sessions` | Garmin strength sessions with sets grouped into exercises, 6am-dated. `label_source` says whether a label came from a workout step (exact), a review (confirmed) or the watch's motion detection (often wrong). `needs_review_only` lists the sessions still waiting |
+| `review_strength_session` | corrects sets in place (exercise, reps, weight), saves a note, marks the session reviewed; `reopen` undoes the mark. Adds and removes no sets |
+| `search_strength_exercises` | looks up Garmin catalog names (`src/garmin-exercises.json`), the only labels a correction may use |
 | `get_mock_stats` | |
 | `delete_entry` | generic, by ULID — adapter-registry types only, so neither sleep, the diary nor strength sessions |
 
@@ -171,9 +179,9 @@ Three path-filtered workflows, so a change to one half never triggers the other:
 The sync runs two steps, sleep then strength, and a failure in one never stops the other; the
 run fails if either did. Each re-fetches a trailing window (`--backfill 3` nights, 7 days of
 strength sessions), so a late or re-scored night, or a set edited in Garmin Connect, is silently
-corrected next time. Session tokens round-trip through R2 so an ephemeral runner logs in
-silently; if Garmin ever demands MFA unattended, the job fails loudly with a recovery message
-rather than hanging.
+corrected next time. A reviewed strength session is the exception: its sets are left alone.
+Session tokens round-trip through R2 so an ephemeral runner logs in silently; if Garmin ever
+demands MFA unattended, the job fails loudly with a recovery message rather than hanging.
 
 All Cloudflare credentials are **Account** API tokens, not User tokens — a User token dies with
 that user's login/2FA and would break the pipeline silently.
