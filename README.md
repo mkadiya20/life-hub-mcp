@@ -31,6 +31,7 @@ is one adapter file and one registry row.
 | TCF mocks (French exam prep) | `mocks`, `mock_tasks`, `mock_misses`, `mock_task_weaknesses` |
 | Sleep (Garmin) | `sleep` |
 | Strength training (Garmin) | `strength_sessions`, `strength_sets` |
+| Training program | `exercises`, `program_workouts`, `program_slots`, `program_slot_options` |
 
 Every entry carries a ULID `id` and a `logical_date`. Daily and weekly totals are **derived at
 read time**, never stored as mutable aggregates. Schema lives in [`migrations/`](migrations/),
@@ -70,6 +71,10 @@ are generic over the shared envelope.
 | `get_strength_sessions` | read | Garmin strength sessions in a date range, sets grouped into exercises. |
 | `review_strength_session` | write | Correct a session's sets (exercise, reps, weight), add a note, mark it reviewed. |
 | `search_strength_exercises` | read | Look up Garmin's catalog name for an exercise. |
+| `get_strength_program` | read | The training program, the next workout, weekly sets per muscle, and the exercise list. |
+| `get_exercise_progress` | read | One exercise across sessions. |
+| `add_strength_exercise` | write | Add an exercise under a Garmin catalog name. |
+| `update_strength_program` | write | Change a program slot's exercise, sets or rep range. |
 | `delete_entry` | read | Delete by ULID + type. |
 
 Access is fail-closed: an authenticated GitHub user not in `ALLOWED_USERNAMES`

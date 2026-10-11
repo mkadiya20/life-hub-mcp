@@ -1,6 +1,7 @@
 # The exercise list and training program in Life Hub (issue #48)
 
-**Status:** proposal — written before the build; nothing is applied to the remote database.
+**Status:** proposal — built on the same branch and awaiting merge; steps 1–6 under Sequencing
+are done, the two remote migrations are not.
 
 ## Context
 
