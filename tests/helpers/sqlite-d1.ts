@@ -42,4 +42,5 @@ export const STRENGTH_MIGRATIONS = [
 	"0008_strength.sql",
 	"0009_strength_review.sql",
 	"0010_strength_program.sql",
+	"0012_watch_targets.sql",
 ];

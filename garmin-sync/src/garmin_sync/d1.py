@@ -158,6 +158,7 @@ _TARGET_COLUMNS = (
     "flagged",
     "activity_id",
     "last_reps",
+    "last_weight_g",
     "last_done",
     "computed_at",
 )

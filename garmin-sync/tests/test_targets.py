@@ -182,7 +182,9 @@ class TestReplay:
             reviewed=True,
         )
         bench = self.run([past])["bench"]
-        assert (bench.base_lb, bench.reason, bench.last_reps) == (90, t.HISTORY, "12/10/9/8")
+        assert (bench.base_lb, bench.reason) == (90, t.HISTORY)
+        # The lighter first set is left out of what was done last.
+        assert (bench.last_reps, bench.last_weight_lb) == ("10/9/8", 90)
 
     def test_an_unreviewed_guess_is_not_history(self):
         past = session(sets_of((10, 90), step=None), day=-40, workout=None)

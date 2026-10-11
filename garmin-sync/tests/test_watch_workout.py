@@ -13,8 +13,14 @@ def slot(exercise, position=0, *, sets=3, reps=(6, 10), rest="timed", warmup=Fal
     return Slot(position, exercise, sets, reps[0], reps[1], rest, 120, warmup, open_last)
 
 
-def target(exercise, shown=None, last_reps=None):
-    return Target(exercise.id, base_lb=shown, shown_lb=shown, last_reps=last_reps)
+def target(exercise, shown=None, last_reps=None, last_weight=None):
+    return Target(
+        exercise.id,
+        base_lb=shown,
+        shown_lb=shown,
+        last_reps=last_reps,
+        last_weight_lb=shown if last_weight is None else last_weight,
+    )
 
 
 def flat(payload):
@@ -46,6 +52,15 @@ class TestNotes:
     def test_weight_range_and_last_time(self):
         s = slot(BENCH)
         assert work_note(s, target(BENCH, 70, "9/8/7")) == "70 lb, 6-10 reps. Last: 9/8/7."
+
+    def test_last_time_names_its_weight_when_it_was_a_different_one(self):
+        note = work_note(slot(BENCH), target(BENCH, 70, "10/9/8", last_weight=90))
+        assert note == "70 lb, 6-10 reps. Last: 10/9/8 at 90 lb."
+
+    def test_the_open_last_set_with_no_weight_yet(self):
+        assert work_note(slot(ROW), target(ROW), last_set=True) == (
+            "LAST SET: as many as you can."
+        )
 
     def test_a_half_pound_weight_is_shown_as_it_is(self):
         assert work_note(slot(BENCH), target(BENCH, 12.5)).startswith("12.5 lb,")

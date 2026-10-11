@@ -142,7 +142,10 @@ def test_history_sets_the_starting_weight_lighter_after_time_away(d1):
     assert round(target["base_weight_g"] / LB) == 90
     assert round(target["weight_g"] / LB) == 70
     assert (target["reason"], target["last_reps"]) == ("history", "10/9")
-    assert notes(garmin.created[0])[:2] == ["WARM-UP: 45 lb x 8.", "70 lb, 6-10 reps. Last: 10/9."]
+    assert notes(garmin.created[0])[:2] == [
+        "WARM-UP: 45 lb x 8.",
+        "70 lb, 6-10 reps. Last: 10/9 at 90 lb.",
+    ]
 
 
 def test_an_exercise_with_no_history_asks_for_a_weight(d1):
@@ -182,7 +185,7 @@ def test_a_session_from_the_workout_moves_the_target_and_updates_in_place(d1):
     assert len(garmin.created) == 2
     assert [workout_id for workout_id, _ in garmin.updated] == [9001]
     assert garmin.updated[0][1]["workoutId"] == 9001
-    assert "95 lb, 6-10 reps. Last: 10/10/10." in notes(garmin.updated[0][1])
+    assert "95 lb, 6-10 reps. Last: 10/10/10 at 90 lb." in notes(garmin.updated[0][1])
     target = one(d1, "SELECT * FROM watch_targets WHERE exercise_id = 'barbell_bench_press'")
     assert (round(target["base_weight_g"] / LB), target["reason"]) == (95, "top_of_range")
     assert target["activity_id"] == 2

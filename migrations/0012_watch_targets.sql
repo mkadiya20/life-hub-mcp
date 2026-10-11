@@ -36,7 +36,8 @@ CREATE TABLE watch_targets (
   reason         TEXT NOT NULL,     -- why the base is what it is
   flagged        INTEGER NOT NULL DEFAULT 0,   -- the last session could not be used as recorded
   activity_id    INTEGER,           -- the session the base was last read from
-  last_reps      TEXT,              -- reps of that session's working sets, e.g. '9/8/7'
+  last_reps      TEXT,              -- reps at the last session's working weight, e.g. '9/8/7'
+  last_weight_g  REAL,              -- that working weight; NULL for bodyweight
   last_done      TEXT,              -- UTC start of the last session that included it
   computed_at    TEXT NOT NULL
 );

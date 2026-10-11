@@ -4,9 +4,14 @@
  * An exercise is tied to exactly one Garmin catalog name, and a strength set belongs to the
  * exercise whose name it carries. Muscles are read from the catalog by that name, never stored.
  * Coverage, the next workout and progress are all worked out here on read.
+ *
+ * Targets are the exception: the sync works them out, because it is the only half that can put
+ * them on the watch, and stores what it published. This module shows that record and never
+ * recomputes it.
  */
 import { garminMuscles, isGarminExercise } from "@/garmin-exercises";
 import type { Row, TableSchema } from "@/rows";
+import { numOrNull, strOrNull } from "@/rows";
 import { type StrengthSet, setFromRow } from "@/strength";
 
 export type WeightKind = "added" | "bodyweight" | "assisted";
@@ -22,6 +27,23 @@ export interface Exercise {
 	secondary_muscles: string[];
 }
 
+const GRAMS_PER_LB = 453.59237;
+
+/** Why a target is what it is, as the sync recorded it. */
+export interface SlotTarget {
+	/** What the watch shows: the base, lighter after time away. Absent until there is one. */
+	weight_lb?: number;
+	/** The weight the progression rule arrived at. */
+	base_lb?: number;
+	reason: string;
+	/** The last session could not be used as recorded; the target was left as it was. */
+	flagged: boolean;
+	/** Reps at the last session's working weight, e.g. `9/8/7`, and that weight. */
+	last_reps?: string;
+	last_weight_lb?: number;
+	last_done?: string;
+}
+
 export interface ProgramSlot {
 	/** 1-based place in the workout. */
 	slot: number;
@@ -33,11 +55,31 @@ export interface ProgramSlot {
 	reps_max: number;
 	/** The slot's other options, in order of preference. */
 	alternatives: { id: string; name: string }[];
+	/** `press` waits for the wearer between sets; `timed` moves on after `rest_s`. */
+	rest: "press" | "timed";
+	rest_s: number;
+	/** Lighter sets come first on the watch; they never count toward progress. */
+	warmup: boolean;
+	/** The last set is done for as many reps as possible. */
+	open_last_set: boolean;
+	/** Absent until the sync has run. */
+	target?: SlotTarget;
+}
+
+/** The copy of a workout that Life Hub keeps on Garmin. */
+export interface WatchState {
+	/** False until the sync has created the workout on Garmin. */
+	on_watch: boolean;
+	published_at?: string;
+	/** Set while the last update failed; the watch still holds the version from `published_at`. */
+	publish_error?: string;
+	publish_failed_at?: string;
 }
 
 export interface ProgramWorkout {
 	id: string;
 	name: string;
+	watch: WatchState;
 	slots: ProgramSlot[];
 }
 
@@ -64,6 +106,37 @@ function exerciseFromRow(row: Row): Exercise {
 	};
 }
 
+/** Drop absent fields, so a missing value reads as missing instead of a wall of nulls. */
+function present<T extends object>(fields: T): T {
+	return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as T;
+}
+
+const lb = (grams: unknown): number | undefined => {
+	const g = numOrNull(grams);
+	return g === undefined ? undefined : Number((g / GRAMS_PER_LB).toFixed(1));
+};
+
+function targetFromRow(row: Row): SlotTarget {
+	return present({
+		weight_lb: lb(row.weight_g),
+		base_lb: lb(row.base_weight_g),
+		reason: String(row.reason),
+		flagged: Number(row.flagged) === 1,
+		last_reps: strOrNull(row.last_reps),
+		last_weight_lb: lb(row.last_weight_g),
+		last_done: strOrNull(row.last_done),
+	});
+}
+
+function watchStateFromRow(row: Row): WatchState {
+	return present({
+		on_watch: numOrNull(row.garmin_workout_id) !== undefined,
+		published_at: strOrNull(row.published_at),
+		publish_error: strOrNull(row.publish_error),
+		publish_failed_at: strOrNull(row.publish_failed_at),
+	});
+}
+
 export async function listExercises(db: D1Database): Promise<Exercise[]> {
 	const { results } = await db.prepare("SELECT * FROM exercises ORDER BY name").all<Row>();
 	return results.map(exerciseFromRow);
@@ -71,12 +144,14 @@ export async function listExercises(db: D1Database): Promise<Exercise[]> {
 
 /** The workouts in rotation order, each with its slots in order. */
 export async function getProgram(db: D1Database): Promise<ProgramWorkout[]> {
-	const [exercises, workouts, slots, options] = await Promise.all([
+	const [exercises, workouts, slots, options, targets] = await Promise.all([
 		listExercises(db),
 		db.prepare("SELECT * FROM program_workouts ORDER BY position").all<Row>(),
 		db.prepare("SELECT * FROM program_slots ORDER BY workout_id, position").all<Row>(),
 		db.prepare("SELECT * FROM program_slot_options ORDER BY workout_id, position, rank").all<Row>(),
+		db.prepare("SELECT * FROM watch_targets").all<Row>(),
 	]);
+	const targetOf = new Map(targets.results.map((t) => [String(t.exercise_id), targetFromRow(t)]));
 	const byId = new Map(exercises.map((e) => [e.id, e]));
 	const exercise = (id: unknown): Exercise => {
 		const found = byId.get(String(id));
@@ -87,6 +162,7 @@ export async function getProgram(db: D1Database): Promise<ProgramWorkout[]> {
 	return workouts.results.map((workout) => ({
 		id: String(workout.id),
 		name: String(workout.name),
+		watch: watchStateFromRow(workout),
 		slots: slots.results
 			.filter((s) => s.workout_id === workout.id)
 			.map((s) => {
@@ -103,6 +179,11 @@ export async function getProgram(db: D1Database): Promise<ProgramWorkout[]> {
 					alternatives: slotOptions
 						.filter((o) => o.exercise_id !== s.exercise_id)
 						.map((o) => ({ id: String(o.exercise_id), name: exercise(o.exercise_id).name })),
+					rest: s.rest_kind === "press" ? ("press" as const) : ("timed" as const),
+					rest_s: Number(s.rest_s),
+					warmup: Number(s.warmup) === 1,
+					open_last_set: Number(s.open_last_set) === 1,
+					...present({ target: targetOf.get(String(s.exercise_id)) }),
 				};
 			}),
 	}));
@@ -152,6 +233,8 @@ export interface NextWorkout {
 	name: string;
 	/** The session the rotation was read from; absent when none matched and the first is due. */
 	after?: { activity_id: number; logical_date: string; workout_id: string };
+	/** True when that session was done from the workout itself, so there is no guessing. */
+	exact?: boolean;
 }
 
 /** How many recent sets to read when working out which workout was done last. */
@@ -159,8 +242,9 @@ const RECENT_SETS = 400;
 
 /**
  * The workout due next: the one after the most recent session's in rotation order. A session
- * counts as the workout whose slot options account for most of its sets, on trusted labels only
- * (a reviewed session, or a set done from a workout step). Sessions matching none are skipped.
+ * done from one of the watch workouts is that workout. Any other counts as the workout whose
+ * slot options account for most of its sets, on trusted labels only (a reviewed session, or a
+ * set done from a workout step). Sessions matching none are skipped.
  */
 export async function nextWorkout(
 	db: D1Database,
@@ -179,7 +263,9 @@ export async function nextWorkout(
 
 	const { results } = await db
 		.prepare(
-			"SELECT s.activity_id, s.logical_date, e.id AS exercise_id " +
+			"SELECT s.activity_id, s.logical_date, e.id AS exercise_id, " +
+				"(SELECT w.id FROM program_workouts w WHERE w.garmin_workout_id = s.garmin_workout_id) " +
+				"AS done_from " +
 				"FROM strength_sets st " +
 				"JOIN strength_sessions s ON s.activity_id = st.activity_id " +
 				"JOIN exercises e ON e.garmin_category = st.garmin_category " +
@@ -192,17 +278,23 @@ export async function nextWorkout(
 
 	// Rows arrive newest session first, so the first session with a match decides.
 	const first = { id: workouts[0].id, name: workouts[0].name };
-	let current: { activityId: number; date: string; counts: Map<string, number> } | undefined;
+	let current:
+		| { activityId: number; date: string; doneFrom?: string; counts: Map<string, number> }
+		| undefined;
 	const decide = (): NextWorkout | undefined => {
 		if (current === undefined || current.counts.size === 0) return undefined;
-		const done = workouts.reduce((best, w) =>
-			(current?.counts.get(w.id) ?? 0) > (current?.counts.get(best.id) ?? 0) ? w : best,
-		);
+		const from = workouts.find((w) => w.id === current?.doneFrom);
+		const done =
+			from ??
+			workouts.reduce((best, w) =>
+				(current?.counts.get(w.id) ?? 0) > (current?.counts.get(best.id) ?? 0) ? w : best,
+			);
 		const next = workouts[(workouts.indexOf(done) + 1) % workouts.length];
 		return {
 			workout_id: next.id,
 			name: next.name,
 			after: { activity_id: current.activityId, logical_date: current.date, workout_id: done.id },
+			...(from === undefined ? {} : { exact: true }),
 		};
 	};
 
@@ -213,7 +305,12 @@ export async function nextWorkout(
 			if (decided !== undefined) return decided;
 			current = undefined;
 		}
-		current ??= { activityId, date: String(row.logical_date), counts: new Map() };
+		current ??= {
+			activityId,
+			date: String(row.logical_date),
+			doneFrom: strOrNull(row.done_from),
+			counts: new Map(),
+		};
 		const workoutId = workoutOf.get(String(row.exercise_id));
 		if (workoutId !== undefined) {
 			current.counts.set(workoutId, (current.counts.get(workoutId) ?? 0) + 1);
@@ -405,6 +502,55 @@ export async function updateSlot(db: D1Database, change: SlotChange): Promise<vo
 	await db.batch(statements);
 }
 
+export type WeightUnit = "lb" | "kg";
+
+/**
+ * Set an exercise's target weight by hand. The sync reads it as an event at this moment, so a
+ * later session still moves the target on from it. Reaches the watch on the next run.
+ */
+export async function setExerciseTarget(
+	db: D1Database,
+	exerciseId: string,
+	weight: number,
+	unit: WeightUnit,
+): Promise<void> {
+	const exercise = (await listExercises(db)).find((e) => e.id === exerciseId);
+	if (exercise === undefined) throw new Error(`Exercise not found: ${exerciseId}`);
+	if (exercise.weight_kind === "bodyweight") {
+		throw new Error(`${exercise.name} is a bodyweight exercise and has no weight target`);
+	}
+	if (!(weight > 0)) throw new Error("A target weight must be above 0");
+
+	const grams = Math.round(weight * (unit === "lb" ? GRAMS_PER_LB : 1000));
+	await db
+		.prepare(
+			"INSERT INTO exercise_target_overrides (exercise_id, weight_g, set_at) VALUES (?, ?, ?)",
+		)
+		.bind(exerciseId, grams, new Date().toISOString())
+		.run();
+}
+
+const WATCH_UPDATES = "watch_updates";
+
+/** Whether the sync may update the workouts on Garmin. Targets are worked out either way. */
+export async function watchUpdatesOn(db: D1Database): Promise<boolean> {
+	const { results } = await db
+		.prepare("SELECT value FROM settings WHERE key = ?")
+		.bind(WATCH_UPDATES)
+		.all<Row>();
+	return results[0]?.value === "on";
+}
+
+export async function setWatchUpdates(db: D1Database, on: boolean): Promise<void> {
+	await db
+		.prepare(
+			"INSERT INTO settings (key, value) VALUES (?, ?) " +
+				"ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+		)
+		.bind(WATCH_UPDATES, on ? "on" : "off")
+		.run();
+}
+
 export const programSchema: TableSchema = {
 	table: "exercises",
 	purpose:
@@ -444,6 +590,14 @@ export const programSchema: TableSchema = {
 				{ name: "sets", type: "INTEGER" },
 				{ name: "reps_min", type: "INTEGER" },
 				{ name: "reps_max", type: "INTEGER" },
+				{ name: "rest_kind", type: "TEXT", note: "'press' waits for the wearer; 'timed'" },
+				{ name: "rest_s", type: "INTEGER", note: "used when rest_kind is 'timed'" },
+				{ name: "warmup", type: "INTEGER", note: "1 = lighter sets first on the watch" },
+				{
+					name: "open_last_set",
+					type: "INTEGER",
+					note: "1 = last set for as many reps as possible",
+				},
 			],
 		},
 		{
@@ -454,6 +608,35 @@ export const programSchema: TableSchema = {
 				{ name: "position", type: "INTEGER" },
 				{ name: "rank", type: "INTEGER" },
 				{ name: "exercise_id", type: "TEXT", note: "FK to exercises" },
+			],
+		},
+		{
+			table: "watch_targets",
+			purpose:
+				"each exercise's target as of the last sync run, written only by the sync and rewritten every run",
+			columns: [
+				{ name: "exercise_id", type: "TEXT", note: "FK to exercises; primary key" },
+				{
+					name: "base_weight_g",
+					type: "REAL",
+					note: "grams; what the rule arrived at; NULL if none",
+				},
+				{
+					name: "weight_g",
+					type: "REAL",
+					note: "grams; what the watch shows, lighter after time away",
+				},
+				{ name: "reason", type: "TEXT" },
+				{
+					name: "flagged",
+					type: "INTEGER",
+					note: "1 = the last session could not be used as recorded",
+				},
+				{ name: "activity_id", type: "INTEGER", note: "the session the base was last read from" },
+				{ name: "last_reps", type: "TEXT" },
+				{ name: "last_weight_g", type: "REAL", note: "grams; the weight last_reps were done at" },
+				{ name: "last_done", type: "TEXT", note: "UTC start of the last session that included it" },
+				{ name: "computed_at", type: "TEXT" },
 			],
 		},
 	],

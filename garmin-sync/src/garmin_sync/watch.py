@@ -162,6 +162,7 @@ def target_rows(targets: dict[str, Target], now: datetime) -> list[dict]:
             "flagged": int(t.flagged),
             "activity_id": t.activity_id,
             "last_reps": t.last_reps,
+            "last_weight_g": _grams(t.last_weight_lb),
             "last_done": None if t.last_done is None else t.last_done.isoformat(),
             "computed_at": now.isoformat(),
         }

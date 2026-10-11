@@ -99,7 +99,9 @@ class Target:
     reason: str = NO_DATA
     flagged: bool = False
     activity_id: int | None = None
+    # Reps of the last session's sets at its working weight, and that weight.
     last_reps: str | None = None
+    last_weight_lb: float | None = None
     last_done: datetime | None = None
     # What the note shows: the base, lighter after time away. Filled by `shown_weight`.
     shown_lb: float | None = field(default=None)
@@ -125,8 +127,13 @@ def _trusted(session: Session, s: SetRec) -> bool:
     return session.reviewed or s.wkt_step_index is not None
 
 
-def _reps(sets: list[SetRec]) -> str:
-    return "/".join(str(s.reps) for s in sets if s.reps)
+def _note_last(target: Target, done: list[SetRec]) -> None:
+    """Record what was done last: the reps at the working weight, leaving out lighter sets."""
+    weights = [to_lb(s.weight_g) for s in done if s.weight_g]
+    used = working_weight(weights) if weights else None
+    counted = [s for s in done if used is None or (s.weight_g and to_lb(s.weight_g) == used)]
+    target.last_reps = "/".join(str(s.reps) for s in counted)
+    target.last_weight_lb = used
 
 
 def _adopt(target: Target, exercise: Exercise, session: Session, sets: list[SetRec]) -> None:
@@ -135,7 +142,7 @@ def _adopt(target: Target, exercise: Exercise, session: Session, sets: list[SetR
     if not done:
         return
     target.last_done = session.start
-    target.last_reps = _reps(done)
+    _note_last(target, done)
     if exercise.weight_kind == BODYWEIGHT:
         return
     weights = [to_lb(s.weight_g) for s in done if s.weight_g]
@@ -158,7 +165,7 @@ def apply_result(
         return  # skipped
 
     target.last_done = session.start
-    target.last_reps = _reps(done)
+    _note_last(target, done)
     target.activity_id = session.activity_id
     if exercise.weight_kind == BODYWEIGHT:
         target.reason, target.flagged = BUILDING, False

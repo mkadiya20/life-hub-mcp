@@ -11,7 +11,10 @@ import {
 	listExercises,
 	muscleCoverage,
 	nextWorkout,
+	setExerciseTarget,
+	setWatchUpdates,
 	updateSlot,
+	watchUpdatesOn,
 } from "@/strength-program";
 import { STRENGTH_MIGRATIONS, sqliteD1 } from "./helpers/sqlite-d1";
 
@@ -82,7 +85,8 @@ describe("the seeded exercise list", () => {
 	it("refuses a second exercise on a Garmin name at the database", () => {
 		expect(() =>
 			sqlite.exec(
-				"INSERT INTO exercises VALUES ('x', 'X', 'BENCH_PRESS', 'BARBELL_BENCH_PRESS', 'added')",
+				"INSERT INTO exercises (id, name, garmin_category, garmin_exercise, weight_kind) " +
+					"VALUES ('x', 'X', 'BENCH_PRESS', 'BARBELL_BENCH_PRESS', 'added')",
 			),
 		).toThrow(/UNIQUE/);
 	});
@@ -483,6 +487,162 @@ describe("the label tidy migration", () => {
 	});
 });
 
+describe("what the sync published", () => {
+	const upperSlot = async (n: number) => (await getProgram(db))[0].slots[n - 1];
+
+	it("shows how each slot is laid out on the watch", async () => {
+		const [upper, lower] = await getProgram(db);
+
+		expect(upper.slots.map((s) => s.rest)).toEqual([
+			"press",
+			"press",
+			"timed",
+			"timed",
+			"timed",
+			"timed",
+			"timed",
+		]);
+		expect(upper.slots.filter((s) => s.warmup).map((s) => s.exercise.id)).toEqual([
+			"barbell_bench_press",
+		]);
+		expect(lower.slots.filter((s) => s.open_last_set).map((s) => s.exercise.id)).toEqual([
+			"leg_curl",
+			"standing_calf_raise",
+			"ab_crunch_machine",
+		]);
+	});
+
+	it("has no target and is not on the watch before the sync has run", async () => {
+		const [upper] = await getProgram(db);
+
+		expect(upper.slots[0]).not.toHaveProperty("target");
+		expect(upper.watch).toEqual({ on_watch: false });
+	});
+
+	it("shows a slot's target in pounds with its reason", async () => {
+		sqlite.exec(
+			"INSERT INTO watch_targets (exercise_id, base_weight_g, weight_g, reason, flagged, " +
+				"activity_id, last_reps, last_weight_g, last_done, computed_at) VALUES " +
+				"('barbell_bench_press', 40823.3, 31751.5, 'history', 0, 7, '10/9', 40823.3, " +
+				"'2026-09-23T10:00:00+00:00', 'x')",
+		);
+
+		expect((await upperSlot(1)).target).toEqual({
+			weight_lb: 70,
+			base_lb: 90,
+			reason: "history",
+			flagged: false,
+			last_reps: "10/9",
+			last_weight_lb: 90,
+			last_done: "2026-09-23T10:00:00+00:00",
+		});
+	});
+
+	it("shows a target with no weight yet, and a flag", async () => {
+		sqlite.exec(
+			"INSERT INTO watch_targets (exercise_id, reason, flagged, computed_at) " +
+				"VALUES ('barbell_bench_press', 'missing_weight', 1, 'x')",
+		);
+
+		expect((await upperSlot(1)).target).toEqual({ reason: "missing_weight", flagged: true });
+	});
+
+	it("follows the slot onto an alternative, which has its own target", async () => {
+		sqlite.exec(
+			"INSERT INTO watch_targets (exercise_id, weight_g, reason, flagged, computed_at) " +
+				"VALUES ('dumbbell_row', 18143.7, 'manual', 0, 'x')",
+		);
+		await updateSlot(db, { workout_id: "upper", slot: 3, exercise_id: "dumbbell_row" });
+
+		expect((await upperSlot(3)).target?.weight_lb).toBe(40);
+	});
+
+	it("reports a failed update beside the last good one", async () => {
+		sqlite.exec(
+			"UPDATE program_workouts SET garmin_workout_id = 9001, published_at = 'p', " +
+				"publish_error = 'RuntimeError: no', publish_failed_at = 'f' WHERE id = 'upper'",
+		);
+
+		expect((await getProgram(db))[0].watch).toEqual({
+			on_watch: true,
+			published_at: "p",
+			publish_error: "RuntimeError: no",
+			publish_failed_at: "f",
+		});
+	});
+});
+
+describe("nextWorkout from a watch workout", () => {
+	it("is exact when the last session was done from one, whatever its sets look like", async () => {
+		sqlite.exec("UPDATE program_workouts SET garmin_workout_id = 9002 WHERE id = 'lower'");
+		addSession(1, "2026-10-01", [{ label: BENCH }, { label: ROW }]);
+		// Mostly upper exercises by label, but done from the Lower workout.
+		addSession(
+			2,
+			"2026-10-03",
+			[
+				{ label: BENCH, step: 0 },
+				{ label: DEADLIFT, step: 3 },
+			],
+			{
+				reviewed: false,
+			},
+		);
+		sqlite.exec("UPDATE strength_sessions SET garmin_workout_id = 9002 WHERE activity_id = 2");
+
+		expect(await nextWorkout(db, await getProgram(db))).toEqual({
+			workout_id: "upper",
+			name: "Upper",
+			after: { activity_id: 2, logical_date: "2026-10-03", workout_id: "lower" },
+			exact: true,
+		});
+	});
+
+	it("is not marked exact for a session done from some other workout", async () => {
+		addSession(1, "2026-10-03", [{ label: DEADLIFT }]);
+		sqlite.exec("UPDATE strength_sessions SET garmin_workout_id = 5 WHERE activity_id = 1");
+
+		expect(await nextWorkout(db, await getProgram(db))).not.toHaveProperty("exact");
+	});
+});
+
+describe("setExerciseTarget", () => {
+	const overrides = () =>
+		sqlite.prepare("SELECT exercise_id, weight_g FROM exercise_target_overrides").all();
+
+	it("records the weight in grams from either unit, as a new event each time", async () => {
+		await setExerciseTarget(db, "barbell_bench_press", 85, "lb");
+		await setExerciseTarget(db, "barbell_bench_press", 40, "kg");
+
+		expect(overrides()).toEqual([
+			{ exercise_id: "barbell_bench_press", weight_g: 38555 },
+			{ exercise_id: "barbell_bench_press", weight_g: 40000 },
+		]);
+	});
+
+	it.each([
+		["an unknown exercise", "nope", 50, "not found"],
+		["a bodyweight exercise", "pull_up", 50, "bodyweight"],
+		["a weight of zero", "barbell_bench_press", 0, "above 0"],
+	])("refuses %s", async (_case, id, weight, message) => {
+		await expect(setExerciseTarget(db, id, weight, "lb")).rejects.toThrow(message);
+		expect(overrides()).toEqual([]);
+	});
+});
+
+describe("the watch update switch", () => {
+	it("starts off, and turns on and off", async () => {
+		expect(await watchUpdatesOn(db)).toBe(false);
+
+		await setWatchUpdates(db, true);
+		expect(await watchUpdatesOn(db)).toBe(true);
+
+		await setWatchUpdates(db, false);
+		expect(await watchUpdatesOn(db)).toBe(false);
+		expect(sqlite.prepare("SELECT COUNT(*) AS n FROM settings").get()).toEqual({ n: 1 });
+	});
+});
+
 describe("where the program is registered", () => {
 	it("appears in the catalog as reference data with its tables", () => {
 		const entry = catalog.find((e) => e.schema.table === "exercises");
@@ -492,6 +652,7 @@ describe("where the program is registered", () => {
 			"program_workouts",
 			"program_slots",
 			"program_slot_options",
+			"watch_targets",
 		]);
 	});
 

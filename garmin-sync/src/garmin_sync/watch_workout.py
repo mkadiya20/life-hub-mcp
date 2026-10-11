@@ -83,16 +83,20 @@ def warmup_weights(target_lb: float) -> list[tuple[float, int]]:
 def work_note(slot: Slot, target: Target, *, last_set: bool = False) -> str:
     reps = f"{slot.reps_min}-{slot.reps_max} reps"
     weight = None if target.shown_lb is None else fmt_lb(target.shown_lb)
+    if last_set:
+        return f"LAST SET{'' if weight is None else ', ' + weight}: as many as you can."
+
     if slot.exercise.weight_kind == BODYWEIGHT:
-        note = "LAST SET: as many as you can." if last_set else f"{reps}."
+        note = f"{reps}."
     elif weight is None:
         note = f"Pick a weight where {slot.reps_max} is hard. {reps}."
-    elif last_set:
-        note = f"LAST SET, {weight}: as many as you can."
     else:
         note = f"{weight}, {reps}."
-    if target.last_reps and not last_set:
-        note += f" Last: {target.last_reps}."
+    if target.last_reps:
+        # Name the weight only when it differs from the one being asked for.
+        other = target.last_weight_lb not in (None, target.shown_lb)
+        at = f" at {fmt_lb(target.last_weight_lb)}" if other else ""
+        note += f" Last: {target.last_reps}{at}."
     return note
 
 
