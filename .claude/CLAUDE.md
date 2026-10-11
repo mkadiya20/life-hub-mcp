@@ -11,7 +11,9 @@ the D1 database:
   user says "3 eggs and oatmeal" in the Claude app; the LLM estimates macros and calls a tool;
   the Worker writes rows to D1.
 - **`garmin-sync/`** — a self-contained Python package that pulls Garmin sleep data and strength
-  sessions nightly and upserts them into the same D1. Runs unattended in GitHub Actions. Does not import from `src/`.
+  sessions nightly and upserts them into the same D1, then works out the next training targets
+  and keeps two workouts on the watch up to date. Runs unattended in GitHub Actions. Does not
+  import from `src/`.
 
 ## Stack
 
@@ -48,7 +50,8 @@ of what Life Hub stores. Dispatch stays split, because only events have a ULID t
 Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_misses`/
 `mock_task_weaknesses`, `sleep`, `sleep_diary`/`sleep_diary_intervals`,
 `strength_sessions`/`strength_sets`, `exercises`,
-`program_workouts`/`program_slots`/`program_slot_options`.
+`program_workouts`/`program_slots`/`program_slot_options`, `watch_targets`,
+`watch_workout_versions`, `exercise_target_overrides`, `settings`.
 
 - Entries carry a ULID `id` (stable identifier) and a `logical_date` (what dashboards group on).
 - **`sleep` is a daily record, not an adapter.** Its access lives in `src/sleep.ts` on top of
@@ -75,6 +78,21 @@ Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_mis
 - **The program's derived facts stay derived**: weekly sets per muscle, which workout is next
   (from the most recent session that matches one), and progress per exercise. All three count
   only trusted labels: a reviewed session, or a set done from a workout step.
+- **Targets are replayed, never accumulated.** The sync's `watch` step
+  (`garmin-sync/src/garmin_sync/targets.py`) works every exercise's target out from nothing on
+  each run, folding over all sessions and `exercise_target_overrides` in time order, so a
+  session corrected by a review changes the next run's answer with no unwinding. `watch_targets`
+  is the record of what that run put on the watch, written only by the sync and rewritten every
+  run; the Worker shows it and never recomputes it. The rule lives in the sync because only the
+  sync can talk to Garmin.
+- **A set's `wkt_step_index` only means something against the layout that was on the watch.**
+  Every layout sent to Garmin is kept in `watch_workout_versions`, and a session is read
+  against the latest one published before it that its sets fit. A session that fits none
+  changes nothing and is flagged.
+- **The sync may write to exactly the Garmin workouts it owns**: those named by
+  `program_workouts.garmin_workout_id`, updated in place and never deleted, plus creating one
+  where that is still NULL. `settings.watch_updates` = `off` stops even that; targets are still
+  worked out.
 - **Totals are always DERIVED at read time, never stored as mutable aggregates.** This holds
   per entry as well as per day: a meal's macros are summed from `meal_items` on read, not kept
   on the header. A stored copy is what let the items drift out of agreement with their header
@@ -119,10 +137,12 @@ Writes are typed per entry type; reads are generic.
 | `get_strength_sessions` | Garmin strength sessions with sets grouped into exercises, 6am-dated. `label_source` says whether a label came from a workout step (exact), a review (confirmed) or the watch's motion detection (often wrong). `needs_review_only` lists the sessions still waiting |
 | `review_strength_session` | corrects sets in place (exercise, reps, weight), saves a note, marks the session reviewed; `reopen` undoes the mark. Adds and removes no sets |
 | `search_strength_exercises` | looks up Garmin catalog names (`src/garmin-exercises.json`), the only labels a correction may use |
-| `get_strength_program` | the program's workouts and slots with alternatives, the next workout, weekly sets per muscle, and the exercise list |
+| `get_strength_program` | the program's workouts and slots with alternatives and each slot's published target, the next workout, weekly sets per muscle, the watch state, and the exercise list |
 | `get_exercise_progress` | one exercise across sessions, trusted labels only |
 | `add_strength_exercise` | adds an exercise under an explicit, unused Garmin name |
 | `update_strength_program` | changes one slot's exercise, sets or rep range; refuses a change that leaves a muscle with no direct work |
+| `set_exercise_target` | a target weight set by hand; an event the next sync run replays, so it reaches the watch then |
+| `set_watch_updates` | pauses or resumes the sync's update of the watch workouts |
 | `get_mock_stats` | |
 | `delete_entry` | generic, by ULID — adapter-registry types only, so neither sleep, the diary nor strength sessions |
 
@@ -192,8 +212,9 @@ Three path-filtered workflows, so a change to one half never triggers the other:
   run touches Garmin's bot-defended auth. Runs share one `concurrency` group and queue, because
   each rehydrates the same session from R2 and a refresh can rotate it.
 
-The sync runs two steps, sleep then strength, and a failure in one never stops the other; the
-run fails if either did. Each re-fetches a trailing window (`--backfill 3` nights, 7 days of
+The sync runs three steps, sleep, strength, then watch, and a failure in one never stops the
+others; the run fails if any did. A failed watch update leaves the previous workout on Garmin
+and is retried by the next run. Each re-fetches a trailing window (`--backfill 3` nights, 7 days of
 strength sessions), so a late or re-scored night, or a set edited in Garmin Connect, is silently
 corrected next time. A reviewed strength session is the exception: its sets are left alone.
 Session tokens round-trip through R2 so an ephemeral runner logs in silently; if Garmin ever

@@ -1,7 +1,8 @@
 # Next targets and the two workouts on the watch (issue #51)
 
-**Status:** proposal — written before the build; nothing is applied to the remote database or
-sent to Garmin.
+**Status:** proposal — built on the same branch and awaiting merge; steps 2–7 under Sequencing
+are done. The migration is not applied, the delivery check is open, and nothing but a
+placeholder workout has been sent to Garmin.
 
 ## Context
 
