@@ -99,6 +99,13 @@ upsert its sets → prune stored sets absent from Garmin's list**. A set is keye
 survives an edit in Garmin Connect; Garmin's own `messageIndex` does not. Re-running is
 idempotent, and the 7-day window is what picks up a set corrected in the app after the fact.
 
+Watch: after the two pulls, the run reads the program and every stored session from D1, replays
+them into a target per exercise (`targets.py`), builds one Garmin workout per program workout
+with the target in each step's note (`watch_workout.py`), and updates the workout it owns on
+Garmin where the result differs from what it last sent. `--only watch` runs this alone, and
+`--dry-run` prints the targets and both workouts and writes nothing. These two workouts are the
+only things the sync ever writes to Garmin; `settings.watch_updates` = `off` in D1 stops that.
+
 A session reviewed in Life Hub (`strength_sessions.reviewed_at` set by the Worker) keeps its
 sets as they are: the set upsert and the prune both skip it, because a review corrects sets by
 writing over Garmin's values. The session row's own Garmin columns still refresh.

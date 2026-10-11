@@ -75,6 +75,8 @@ are generic over the shared envelope.
 | `get_exercise_progress` | read | One exercise across sessions. |
 | `add_strength_exercise` | write | Add an exercise under a Garmin catalog name. |
 | `update_strength_program` | write | Change a program slot's exercise, sets or rep range. |
+| `set_exercise_target` | write | Set an exercise's target weight by hand. |
+| `set_watch_updates` | write | Pause or resume updates to the workouts on the watch. |
 | `delete_entry` | read | Delete by ULID + type. |
 
 Access is fail-closed: an authenticated GitHub user not in `ALLOWED_USERNAMES`
@@ -138,7 +140,7 @@ Three path-filtered GitHub Actions workflows, so a change to one half never trig
 |---|---|---|
 | `ci.yml` | push/PR on `src/**`, `package.json`, `wrangler.jsonc`, … | lint, type-check, deploy |
 | `garmin-sync-ci.yml` | push/PR on `garmin-sync/**` | pytest + ruff |
-| `garmin-sync.yml` | daily cron + manual dispatch | runs the Garmin sync (sleep, strength) |
+| `garmin-sync.yml` | daily cron + manual dispatch | runs the Garmin sync (sleep, strength, watch workouts) |
 
 The sync workflow deliberately has **no push trigger** — every run touches Garmin's
 bot-defended auth, so a code push shouldn't cause one.

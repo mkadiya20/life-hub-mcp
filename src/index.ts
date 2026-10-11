@@ -41,7 +41,10 @@ import {
 	listExercises,
 	muscleCoverage,
 	nextWorkout,
+	setExerciseTarget,
+	setWatchUpdates,
 	updateSlot,
+	watchUpdatesOn,
 } from "@/strength-program";
 
 const json = (data: unknown) => ({
@@ -358,7 +361,28 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"`exercises` is the full list, including ones no slot uses. Each is tied to exactly " +
 					"one Garmin catalog name, which is how recorded sets are matched to it. For an " +
 					"exercise with `weight_kind` `assisted`, a recorded weight is help from the machine, " +
-					"so a LOWER number is harder; `bodyweight` exercises normally record no weight.",
+					"so a LOWER number is harder; `bodyweight` exercises normally record no weight. " +
+					"TARGETS: each slot's `target` is what the nightly sync last worked out and put on " +
+					"the watch, never something to recompute here. `weight_lb` is what the watch shows; " +
+					"`base_lb` is the weight the progression rule arrived at, and the two differ when the " +
+					"exercise has not been done for 10 days or more (10% lighter, 20% after 4 weeks). " +
+					"`reason` says why the base is what it is: `top_of_range` (every set reached the top " +
+					"of the rep range, so one step was added), `building` (same weight, more reps to " +
+					"get), `changed_weight` (the wearer used a different weight and it became the base), " +
+					"`history` (taken from the last session before watch workouts began), `manual` (set " +
+					"by hand), `not_finished` (a set was left undone, weight held), `no_data` (nothing " +
+					"yet: the watch asks the wearer to pick a weight). `flagged` true means the last " +
+					"session could not be used as recorded and the target was held: `missing_weight` (a " +
+					"set has no weight), `far_from_target` (the weight is more than 30% off, often a " +
+					"different exercise done in that slot) or `unmatched_workout`. For a flagged slot, " +
+					"offer to review that session with `review_strength_session`; once corrected, the " +
+					"next nightly run uses it. A slot with `warmup` gets lighter sets first that do not " +
+					"count; `open_last_set` means the last set is for as many reps as possible; `rest` " +
+					"`press` waits for the wearer and `timed` moves on by itself. Each workout's `watch` " +
+					"says whether it is on Garmin and when it was last updated; a `publish_error` means " +
+					"the last update failed and the watch still holds the version from `published_at`, " +
+					"which is safe to follow. `watch_updates` off means targets are still worked out " +
+					"but the watch is left alone. Everything here is as of the last nightly run.",
 				inputSchema: { sessions_per_week: z.number().positive().max(14).optional() },
 			},
 			async ({ sessions_per_week }) => {
@@ -369,6 +393,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					next_workout: await nextWorkout(this.db, workouts),
 					sessions_per_week: perWeek,
 					coverage: muscleCoverage(workouts, perWeek),
+					watch_updates: (await watchUpdatesOn(this.db)) ? "on" : "off",
 					exercises: await listExercises(this.db),
 				});
 			},
@@ -445,6 +470,47 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				await updateSlot(this.db, change);
 				const workouts = await getProgram(this.db);
 				return json({ workout: workouts.find((w) => w.id === change.workout_id) });
+			},
+		);
+
+		this.server.registerTool(
+			"set_exercise_target",
+			{
+				description:
+					"Set an exercise's target weight by hand, ONLY when the wearer asks, for example to " +
+					"start lighter, to correct a target that drifted, or to give a new exercise a " +
+					"starting weight. `exercise_id` is an id from `get_strength_program`; `weight` is in " +
+					"`unit` exactly as they said it. It replaces the base from now on, and later sessions " +
+					"progress from it by the usual rule. It reaches the watch on the next nightly run, " +
+					"not immediately, and `get_strength_program` shows the old target until then: say " +
+					"so. Bodyweight exercises have no weight target. To fix a wrongly recorded session, " +
+					"use `review_strength_session` instead.",
+				inputSchema: {
+					exercise_id: z.string(),
+					weight: z.number().positive(),
+					unit: z.enum(["lb", "kg"]),
+				},
+			},
+			async ({ exercise_id, weight, unit }) => {
+				await setExerciseTarget(this.db, exercise_id, weight, unit);
+				return json({ exercise_id, weight, unit, applies: "at the next nightly sync" });
+			},
+		);
+
+		this.server.registerTool(
+			"set_watch_updates",
+			{
+				description:
+					"Pause or resume the nightly update of the two Life Hub workouts on the wearer's " +
+					"Garmin watch, ONLY when they ask. Off: sessions and sleep still sync and targets " +
+					"are still worked out and shown here, but the workouts on the watch are left " +
+					"exactly as they are. On: the next nightly run brings them up to date. The change " +
+					"takes effect at the next nightly run, not immediately.",
+				inputSchema: { on: z.boolean() },
+			},
+			async ({ on }) => {
+				await setWatchUpdates(this.db, on);
+				return json({ watch_updates: on ? "on" : "off", applies: "at the next nightly sync" });
 			},
 		);
 
