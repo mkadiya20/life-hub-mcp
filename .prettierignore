@@ -22,3 +22,6 @@ package-lock.json
 
 # Self-contained Python package with its own toolchain (ruff/pytest); keep oxfmt out of it
 garmin-sync/
+
+# Generated catalog, kept on one line
+src/garmin-exercises.json

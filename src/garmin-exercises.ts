@@ -1,13 +1,20 @@
 /**
- * Garmin's exercise catalog, names only: the vocabulary a strength set's label is written in.
- * A watch workout produces these names, and a corrected label has to be one of them.
+ * Garmin's exercise catalog: the vocabulary a strength set's label is written in, and the
+ * muscles each exercise trains. A watch workout produces these names, and a corrected label has
+ * to be one of them.
  *
  * `garmin-exercises.json` is generated from Garmin's public `Exercises.json`, as category ->
- * exercise names. A label is a category alone or a category with one of its exercises.
+ * exercise -> muscles. A label is a category alone or a category with one of its exercises;
+ * only the second kind has muscles.
  */
 import catalog from "@/garmin-exercises.json";
 
-const exercisesByCategory: Record<string, string[]> = catalog;
+export interface Muscles {
+	primary: string[];
+	secondary: string[];
+}
+
+const exercisesByCategory: Record<string, Record<string, Muscles>> = catalog;
 
 const SEARCH_LIMIT = 40;
 
@@ -20,7 +27,12 @@ export function isGarminCategory(category: string): boolean {
 /** Whether the pair is a label Garmin has. An absent exercise asks about the category alone. */
 export function isGarminExercise(category: string, exercise?: string): boolean {
 	if (!isGarminCategory(category)) return false;
-	return exercise === undefined || exercisesByCategory[category].includes(exercise);
+	return exercise === undefined || Object.hasOwn(exercisesByCategory[category], exercise);
+}
+
+/** The muscles Garmin lists for an exercise, or undefined when it has no such exercise. */
+export function garminMuscles(category: string, exercise: string): Muscles | undefined {
+	return isGarminExercise(category, exercise) ? exercisesByCategory[category][exercise] : undefined;
 }
 
 export interface ExerciseMatch {
@@ -49,7 +61,9 @@ export function searchGarminExercises(query: string): ExerciseSearch {
 	const matches = (text: string) => words.every((w) => text.toLowerCase().includes(w));
 
 	const exercises = Object.entries(exercisesByCategory)
-		.flatMap(([category, names]) => names.map((exercise) => ({ category, exercise })))
+		.flatMap(([category, byName]) =>
+			Object.keys(byName).map((exercise) => ({ category, exercise })),
+		)
 		.filter(({ category, exercise }) => matches(`${category} ${exercise}`))
 		.sort((a, b) => a.exercise.length - b.exercise.length);
 
