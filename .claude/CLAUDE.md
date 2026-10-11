@@ -27,7 +27,7 @@ the D1 database:
 
 ## Storage model
 
-**D1 is the source of truth**, and it holds three shapes:
+**D1 is the source of truth**, and it holds three shapes of logged data, plus reference data:
 
 - **Events** — many per day, ULID identity, header + child tables, dispatched through the adapter
   registry (`src/registry.ts`). Adding one = an adapter file + a registry row.
@@ -38,13 +38,17 @@ the D1 database:
   `activityId`) and created by the sync, not by a tool. `strength_sessions` and its
   `strength_sets` are the one case, read and reviewed through `src/strength.ts`.
 
+- **Reference data** — not logged, no date, edited in place: the exercise list and the training
+  program (`src/strength-program.ts`). It says what is intended, and logged data is read against it.
+
 Events and daily records describe their fields the same way (`src/fields.ts` for events, the
-column lists for daily records), and all three appear in `src/catalog.ts`, which is the one list
+column lists for daily records), and all four appear in `src/catalog.ts`, which is the one list
 of what Life Hub stores. Dispatch stays split, because only events have a ULID to dispatch on.
 
 Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_misses`/
 `mock_task_weaknesses`, `sleep`, `sleep_diary`/`sleep_diary_intervals`,
-`strength_sessions`/`strength_sets`.
+`strength_sessions`/`strength_sets`, `exercises`,
+`program_workouts`/`program_slots`/`program_slot_options`.
 
 - Entries carry a ULID `id` (stable identifier) and a `logical_date` (what dashboards group on).
 - **`sleep` is a daily record, not an adapter.** Its access lives in `src/sleep.ts` on top of
@@ -63,6 +67,14 @@ Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_mis
   skip a session that has one. Garmin's original values then live only in Garmin and the R2
   archive; reopening the session hands its sets back. The sync still refreshes the session
   row's own Garmin columns and never writes `note` or `reviewed_at`.
+- **A strength set belongs to the exercise whose Garmin name it carries.** `exercises` has a
+  unique `(garmin_category, garmin_exercise)`, always a specific exercise, and nothing is stored
+  on the set. The mapping is assigned by a person, never inferred; where Garmin has no name for
+  a machine the row takes the nearest unused name and its own `name` says what it is. Muscles
+  are read from the bundled Garmin catalog (`src/garmin-exercises.json`) by that name, not stored.
+- **The program's derived facts stay derived**: weekly sets per muscle, which workout is next
+  (from the most recent session that matches one), and progress per exercise. All three count
+  only trusted labels: a reviewed session, or a set done from a workout step.
 - **Totals are always DERIVED at read time, never stored as mutable aggregates.** This holds
   per entry as well as per day: a meal's macros are summed from `meal_items` on read, not kept
   on the header. A stored copy is what let the items drift out of agreement with their header
@@ -107,6 +119,10 @@ Writes are typed per entry type; reads are generic.
 | `get_strength_sessions` | Garmin strength sessions with sets grouped into exercises, 6am-dated. `label_source` says whether a label came from a workout step (exact), a review (confirmed) or the watch's motion detection (often wrong). `needs_review_only` lists the sessions still waiting |
 | `review_strength_session` | corrects sets in place (exercise, reps, weight), saves a note, marks the session reviewed; `reopen` undoes the mark. Adds and removes no sets |
 | `search_strength_exercises` | looks up Garmin catalog names (`src/garmin-exercises.json`), the only labels a correction may use |
+| `get_strength_program` | the program's workouts and slots with alternatives, the next workout, weekly sets per muscle, and the exercise list |
+| `get_exercise_progress` | one exercise across sessions, trusted labels only |
+| `add_strength_exercise` | adds an exercise under an explicit, unused Garmin name |
+| `update_strength_program` | changes one slot's exercise, sets or rep range; refuses a change that leaves a muscle with no direct work |
 | `get_mock_stats` | |
 | `delete_entry` | generic, by ULID — adapter-registry types only, so neither sleep, the diary nor strength sessions |
 

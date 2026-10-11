@@ -34,6 +34,15 @@ import {
 	reopenStrengthSession,
 	reviewStrengthSession,
 } from "@/strength";
+import {
+	addExercise,
+	getExerciseProgress,
+	getProgram,
+	listExercises,
+	muscleCoverage,
+	nextWorkout,
+	updateSlot,
+} from "@/strength-program";
 
 const json = (data: unknown) => ({
 	content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
@@ -233,6 +242,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 					"guessed the exercise from wrist motion, and that guess is OFTEN WRONG: report it as " +
 					"what the watch recorded, never as fact, and treat `UNKNOWN` as unidentified. " +
 					"`confirmed` means the wearer has reviewed the session, so the label is theirs. " +
+					"An exercise also has a `name` when it is on the wearer's exercise list. " +
 					"`needs_review` marks a session that is not reviewed and has at least one detected " +
 					"label; `needs_review_only` returns just those. Reps and weights are entered by hand " +
 					"and are usually right, though a weight is sometimes forgotten or a rep count " +
@@ -330,6 +340,112 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				inputSchema: { query: z.string().min(1) },
 			},
 			async ({ query }) => json(searchGarminExercises(query)),
+		);
+
+		this.server.registerTool(
+			"get_strength_program",
+			{
+				description:
+					"The training program and the exercise list. `workouts` are in rotation order: the " +
+					"wearer does them in turn, whatever the weekday, so a missed day just means the next " +
+					"one in line. Each slot has its current `exercise`, `sets`, a rep range, and " +
+					"`alternatives` in order of preference for when the equipment is taken; `is_main` is " +
+					"false while a slot sits on an alternative. `next_workout` is worked out from the " +
+					"most recent session that matches a workout (`after` says which); it is advice, not a " +
+					"schedule. `coverage` is weekly sets per muscle at `sessions_per_week` (default 4) " +
+					"spread evenly over the workouts: `direct_sets` from exercises that train the muscle " +
+					"as a primary, `indirect_sets` as a secondary. Muscles are Garmin's, per exercise. " +
+					"`exercises` is the full list, including ones no slot uses. Each is tied to exactly " +
+					"one Garmin catalog name, which is how recorded sets are matched to it. For an " +
+					"exercise with `weight_kind` `assisted`, a recorded weight is help from the machine, " +
+					"so a LOWER number is harder; `bodyweight` exercises normally record no weight.",
+				inputSchema: { sessions_per_week: z.number().positive().max(14).optional() },
+			},
+			async ({ sessions_per_week }) => {
+				const workouts = await getProgram(this.db);
+				const perWeek = sessions_per_week ?? 4;
+				return json({
+					workouts,
+					next_workout: await nextWorkout(this.db, workouts),
+					sessions_per_week: perWeek,
+					coverage: muscleCoverage(workouts, perWeek),
+					exercises: await listExercises(this.db),
+				});
+			},
+		);
+
+		this.server.registerTool(
+			"get_exercise_progress",
+			{
+				description:
+					"One exercise across sessions in [start_date, end_date] inclusive, oldest first, for " +
+					"answering how a lift has gone. `exercise_id` is an id from `get_strength_program`. " +
+					"Only trusted sets are counted: those in a reviewed session or done from a watch " +
+					"workout, so a session the wearer has not reviewed may be missing. Each session lists " +
+					"its sets with reps and weight, `total_reps`, and `best_weight_lb`: the heaviest set, " +
+					"or for an `assisted` exercise the least help used. Sessions recorded while " +
+					"travelling used different equipment and weights converted by hand, so a step change " +
+					"there is not progress or regression. Progress is more reps at a weight, or more " +
+					"weight at the same reps; describe what the numbers show and do not prescribe.",
+				inputSchema: {
+					exercise_id: z.string(),
+					start_date: dateSchema,
+					end_date: dateSchema,
+				},
+			},
+			async ({ exercise_id, start_date, end_date }) =>
+				json(await getExerciseProgress(this.db, exercise_id, start_date, end_date)),
+		);
+
+		this.server.registerTool(
+			"add_strength_exercise",
+			{
+				description:
+					"Add an exercise to the list, at the wearer's request. `name` is what they call it. " +
+					"`garmin_category` and `garmin_exercise` are its Garmin catalog name, found with " +
+					"`search_strength_exercises`; it must be a specific exercise, and no other exercise " +
+					"on the list may already use it. When Garmin has no name for a machine, pick the " +
+					"nearest name nothing else uses and say so: the watch will show Garmin's name. " +
+					"`weight_kind` is `added` for external load, `bodyweight` when none is recorded, or " +
+					"`assisted` when the recorded weight is help from a machine. Sets already recorded " +
+					"under that Garmin name belong to the new exercise from then on. Adding an exercise " +
+					"does not put it in the program; use `update_strength_program` for that.",
+				inputSchema: {
+					name: z.string().min(1),
+					garmin_category: z.string(),
+					garmin_exercise: z.string(),
+					weight_kind: z.enum(["added", "bodyweight", "assisted"]),
+				},
+			},
+			async (exercise) => json({ exercise: await addExercise(this.db, exercise) }),
+		);
+
+		this.server.registerTool(
+			"update_strength_program",
+			{
+				description:
+					"Change one slot of the training program, ONLY when the wearer asks for the change. " +
+					"`workout_id` and `slot` are as `get_strength_program` gives them. `exercise_id` puts " +
+					"a different exercise in the slot: one of its `alternatives`, or any exercise on the " +
+					"list, which then joins the slot's alternatives. `sets`, `reps_min` and `reps_max` " +
+					"change the prescription. Fields left out are unchanged. A one-off substitution " +
+					"because equipment was taken is NOT a program change: correct that session with " +
+					"`review_strength_session` and leave the program alone. A change that would leave a " +
+					"muscle with no direct work is refused. Returns the workout as it now reads.",
+				inputSchema: {
+					workout_id: z.string(),
+					slot: z.number().int().positive(),
+					exercise_id: z.string().optional(),
+					sets: z.number().int().positive().optional(),
+					reps_min: z.number().int().positive().optional(),
+					reps_max: z.number().int().positive().optional(),
+				},
+			},
+			async (change) => {
+				await updateSlot(this.db, change);
+				const workouts = await getProgram(this.db);
+				return json({ workout: workouts.find((w) => w.id === change.workout_id) });
+			},
 		);
 
 		this.server.registerTool(

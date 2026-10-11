@@ -35,6 +35,8 @@ export interface StrengthSet {
 }
 
 export interface StrengthExercise {
+	/** The wearer's own name for it, when the label is on the exercise list. */
+	name?: string;
 	category?: string;
 	exercise?: string;
 	label_source: LabelSource;
@@ -74,7 +76,7 @@ function present<T extends object>(fields: T): T {
 
 const round = (value: number, places: number): number => Number(value.toFixed(places));
 
-function setFromRow(row: Row): StrengthSet {
+export function setFromRow(row: Row): StrengthSet {
 	const grams = numOrNull(row.weight_g);
 	return present({
 		set_id: String(row.start_gmt),
@@ -92,7 +94,14 @@ function sum(values: (number | undefined)[]): number | undefined {
 }
 
 /** Consecutive sets sharing a label are one exercise; the same label later is a new one. */
-export function groupExercises(setRows: Row[], reviewed = false): StrengthExercise[] {
+/** Key for looking an exercise name up by its Garmin label. */
+const labelKey = (category: unknown, exercise: unknown): string => `${category}/${exercise}`;
+
+export function groupExercises(
+	setRows: Row[],
+	reviewed = false,
+	names: Map<string, string> = new Map(),
+): StrengthExercise[] {
 	const groups: {
 		category?: string;
 		exercise?: string;
@@ -127,7 +136,7 @@ export function groupExercises(setRows: Row[], reviewed = false): StrengthExerci
 			),
 		);
 		return {
-			...present({ category, exercise }),
+			...present({ name: names.get(labelKey(category, exercise)), category, exercise }),
 			label_source: labelSource,
 			sets,
 			set_count: sets.length,
@@ -139,9 +148,13 @@ export function groupExercises(setRows: Row[], reviewed = false): StrengthExerci
 	});
 }
 
-export function strengthSessionFromRows(session: Row, setRows: Row[]): StrengthSession {
+export function strengthSessionFromRows(
+	session: Row,
+	setRows: Row[],
+	names: Map<string, string> = new Map(),
+): StrengthSession {
 	const reviewed = strOrNull(session.reviewed_at) !== undefined;
-	const exercises = groupExercises(setRows, reviewed);
+	const exercises = groupExercises(setRows, reviewed, names);
 	// Garmin stores effort as 10–100 in steps of 10; the watch asks on a 1–10 scale.
 	const effort = numOrNull(session.effort);
 	return {
@@ -171,14 +184,22 @@ export function strengthSessionFromRows(session: Row, setRows: Row[]): StrengthS
 	};
 }
 
-function attachSets(sessions: Row[], sets: Row[]): StrengthSession[] {
+/** The exercise list's names, keyed by Garmin label. */
+function exerciseNames(db: D1Database) {
+	return db.prepare("SELECT name, garmin_category, garmin_exercise FROM exercises").all<Row>();
+}
+
+function attachSets(sessions: Row[], sets: Row[], exercises: Row[]): StrengthSession[] {
+	const names = new Map(
+		exercises.map((e) => [labelKey(e.garmin_category, e.garmin_exercise), String(e.name)]),
+	);
 	const setsBySession = new Map<number, Row[]>();
 	for (const row of sets) {
 		const id = Number(row.activity_id);
 		setsBySession.set(id, [...(setsBySession.get(id) ?? []), row]);
 	}
 	return sessions.map((s) =>
-		strengthSessionFromRows(s, setsBySession.get(Number(s.activity_id)) ?? []),
+		strengthSessionFromRows(s, setsBySession.get(Number(s.activity_id)) ?? [], names),
 	);
 }
 
@@ -192,7 +213,8 @@ export async function getStrengthSessions(
 	endDate: string,
 	needsReviewOnly = false,
 ): Promise<StrengthSession[]> {
-	const [sessions, sets] = await Promise.all([
+	const [exercises, sessions, sets] = await Promise.all([
+		exerciseNames(db),
 		db
 			.prepare(
 				"SELECT * FROM strength_sessions WHERE logical_date BETWEEN ? AND ? ORDER BY start_gmt",
@@ -209,7 +231,7 @@ export async function getStrengthSessions(
 			.all<Row>(),
 	]);
 
-	const all = attachSets(sessions.results, sets.results);
+	const all = attachSets(sessions.results, sets.results, exercises.results);
 	return needsReviewOnly ? all.filter((s) => s.needs_review) : all;
 }
 
@@ -218,14 +240,15 @@ export async function getStrengthSession(
 	db: D1Database,
 	activityId: number,
 ): Promise<StrengthSession | undefined> {
-	const [sessions, sets] = await Promise.all([
+	const [exercises, sessions, sets] = await Promise.all([
+		exerciseNames(db),
 		db.prepare("SELECT * FROM strength_sessions WHERE activity_id = ?").bind(activityId).all<Row>(),
 		db
 			.prepare("SELECT * FROM strength_sets WHERE activity_id = ? ORDER BY start_gmt")
 			.bind(activityId)
 			.all<Row>(),
 	]);
-	return attachSets(sessions.results, sets.results)[0];
+	return attachSets(sessions.results, sets.results, exercises.results)[0];
 }
 
 export type WeightUnit = "lb" | "kg";

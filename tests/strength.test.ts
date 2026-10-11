@@ -95,6 +95,18 @@ describe("groupExercises", () => {
 		expect(exercises.map((e) => e.label_source)).toEqual(["workout", "confirmed"]);
 	});
 
+	it("adds the wearer's name for a label on the exercise list, and none otherwise", () => {
+		const names = new Map([["BENCH_PRESS/DUMBBELL_BENCH_PRESS", "Dumbbell bench press"]]);
+		const exercises = groupExercises(
+			[setRow(), setRow({ garmin_category: "CURL", garmin_exercise: null })],
+			false,
+			names,
+		);
+
+		expect(exercises[0].name).toBe("Dumbbell bench press");
+		expect(exercises[1]).not.toHaveProperty("name");
+	});
+
 	it("keeps Garmin's UNKNOWN rather than inventing a label", () => {
 		const [exercise] = groupExercises([
 			setRow({ garmin_category: "UNKNOWN", garmin_exercise: null, wkt_step_index: null }),
@@ -230,11 +242,12 @@ describe("strengthSessionFromRows", () => {
 	});
 });
 
-/** Dispatches by table so the two reads getStrengthSessions makes can resolve in any order. */
+/** Dispatches by table so the reads getStrengthSessions makes can resolve in any order. */
 function fakeDb(rows: { sessions: Row[]; sets: Row[] }) {
 	const bound: unknown[][] = [];
 	const db = {
 		prepare(sql: string) {
+			if (sql.includes("FROM exercises")) return { all: () => Promise.resolve({ results: [] }) };
 			const results = sql.includes("FROM strength_sets") ? rows.sets : rows.sessions;
 			return {
 				bind: (...params: unknown[]) => {

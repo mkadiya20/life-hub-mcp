@@ -1,36 +1,7 @@
-import { readFileSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
+import { STRENGTH_MIGRATIONS, sqliteD1 } from "./helpers/sqlite-d1";
 import { getStrengthSession, reopenStrengthSession, reviewStrengthSession } from "@/strength";
-
-/**
- * The review writes, run against SQLite with the migrations applied: the statements are what
- * can be wrong here, and a fake that records them would not notice.
- */
-function sqliteD1(sqlite: DatabaseSync): D1Database {
-	const prepare = (sql: string) => ({
-		bind: (...params: SQLInputValue[]) => ({
-			all: () => Promise.resolve({ results: sqlite.prepare(sql).all(...params) }),
-			run: () => {
-				const { changes } = sqlite.prepare(sql).run(...params);
-				return Promise.resolve({ meta: { changes: Number(changes) } });
-			},
-		}),
-	});
-	const batch = async (statements: { run: () => Promise<unknown> }[]) => {
-		sqlite.exec("BEGIN");
-		try {
-			const results = [];
-			for (const statement of statements) results.push(await statement.run());
-			sqlite.exec("COMMIT");
-			return results;
-		} catch (error) {
-			sqlite.exec("ROLLBACK");
-			throw error;
-		}
-	};
-	return { prepare, batch } as unknown as D1Database;
-}
 
 const SESSION = 24555510933;
 const A = "2026-09-30T14:32:03+00:00";
@@ -60,12 +31,7 @@ function addSession(activityId: number, sets: string[]) {
 const stored = (sql: string, ...params: SQLInputValue[]) => sqlite.prepare(sql).all(...params);
 
 beforeEach(() => {
-	sqlite = new DatabaseSync(":memory:");
-	sqlite.exec("PRAGMA foreign_keys = ON");
-	for (const migration of ["0008_strength.sql", "0009_strength_review.sql"]) {
-		sqlite.exec(readFileSync(`migrations/${migration}`, "utf8"));
-	}
-	db = sqliteD1(sqlite);
+	({ sqlite, db } = sqliteD1(STRENGTH_MIGRATIONS));
 	addSession(SESSION, [A, B, C]);
 });
 
