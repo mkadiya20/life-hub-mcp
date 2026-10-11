@@ -98,9 +98,11 @@ For an assisted exercise the step is subtracted, since less help is harder.
 previous version in place. `program_workouts` gains `garmin_workout_id`, `published_at`,
 `publish_error` and `publish_failed_at`, written only by the sync.
 
-How a workout reaches the watch is unverified. The library offers `push_workout_to_device`;
-whether it is needed is the first thing checked, with a placeholder workout that then becomes
-the real "Life Hub Upper".
+After each create or update the workout is sent to the watch with `push_workout_to_device`,
+Garmin Connect's "send to device", and is recorded as published only once that is accepted. A
+placeholder uploaded with no schedule and then sent this way appeared in the watch's Workouts
+list on its next sync (2026-10-11). Whether the upload alone would have delivered it was not
+separated out. Nothing is scheduled: the rotation has no dates.
 
 ### 6. The switch
 

@@ -36,12 +36,20 @@ class SqliteD1(D1Client):
 
 
 class Garmin:
-    """Records the two calls the step is allowed to make."""
+    """Records the three calls the step is allowed to make."""
 
-    def __init__(self, fail: bool = False):
+    def __init__(self, fail: bool = False, fail_send: bool = False):
         self.created: list[dict] = []
         self.updated: list[tuple[int, dict]] = []
+        self.sent: list[int] = []
         self.fail = fail
+        self.fail_send = fail_send
+
+    def push_workout_to_device(self, workout_id):
+        if self.fail_send:
+            raise RuntimeError("device unreachable")
+        self.sent.append(workout_id)
+        return [{}]
 
     def upload_workout(self, payload):
         if self.fail:
@@ -125,6 +133,7 @@ def test_the_first_run_creates_both_workouts_and_records_them(d1):
 
     assert [p["workoutName"] for p in garmin.created] == ["Life Hub Upper", "Life Hub Lower"]
     assert garmin.updated == []
+    assert garmin.sent == [9001, 9002]
     upper = one(d1, "SELECT * FROM program_workouts WHERE id = 'upper'")
     assert (upper["garmin_workout_id"], upper["published_at"]) == (9001, NOW.isoformat())
     assert upper["publish_error"] is None
@@ -162,6 +171,7 @@ def test_a_second_run_with_nothing_new_sends_nothing(d1):
     run_watch(garmin, d1, dry_run=False, now=NOW + timedelta(hours=1))
 
     assert (len(garmin.created), garmin.updated) == (2, [])
+    assert garmin.sent == [9001, 9002]
     assert one(d1, "SELECT COUNT(*) AS n FROM watch_workout_versions") == {"n": 2}
 
 
@@ -184,6 +194,7 @@ def test_a_session_from_the_workout_moves_the_target_and_updates_in_place(d1):
 
     assert len(garmin.created) == 2
     assert [workout_id for workout_id, _ in garmin.updated] == [9001]
+    assert garmin.sent == [9001, 9002, 9001]
     assert garmin.updated[0][1]["workoutId"] == 9001
     assert "95 lb, 6-10 reps. Last: 10/10/10 at 90 lb." in notes(garmin.updated[0][1])
     target = one(d1, "SELECT * FROM watch_targets WHERE exercise_id = 'barbell_bench_press'")
@@ -260,13 +271,34 @@ def test_a_failure_after_a_success_keeps_the_last_good_record_and_clears_on_reco
     }
 
 
+def test_a_failed_send_is_a_failed_update_and_is_retried_in_full(d1):
+    """The workout is not recorded as published until it is on its way to the watch."""
+    d1.conn.execute("UPDATE program_workouts SET garmin_workout_id = 9001 WHERE id = 'upper'")
+    garmin = Garmin(fail_send=True)
+
+    assert run_watch(garmin, d1, dry_run=False, now=NOW) is False
+    upper = one(d1, "SELECT * FROM program_workouts WHERE id = 'upper'")
+    assert (upper["published_at"], upper["publish_error"]) == (
+        None,
+        "RuntimeError: device unreachable",
+    )
+    assert one(d1, "SELECT COUNT(*) AS n FROM watch_workout_versions") == {"n": 0}
+
+    garmin.fail_send = False
+    assert run_watch(garmin, d1, dry_run=False, now=NOW + timedelta(days=1)) is True
+    assert 9001 in garmin.sent
+    assert one(d1, "SELECT publish_error FROM program_workouts WHERE id = 'upper'") == {
+        "publish_error": None
+    }
+
+
 def test_with_updates_off_targets_are_stored_and_garmin_is_not_touched(d1):
     d1.conn.execute("UPDATE settings SET value = 'off' WHERE key = 'watch_updates'")
     garmin = Garmin()
 
     assert run_watch(garmin, d1, dry_run=False, now=NOW) is True
 
-    assert (garmin.created, garmin.updated) == ([], [])
+    assert (garmin.created, garmin.updated, garmin.sent) == ([], [], [])
     assert one(d1, "SELECT COUNT(*) AS n FROM watch_targets") == {"n": 36}
 
 

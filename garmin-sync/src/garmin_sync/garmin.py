@@ -1,5 +1,5 @@
 """python-garminconnect wrapper: login, the sleep, HRV and activity pulls, and the two workout
-writes. Everything is read-only except `create_workout` and `update_workout`.
+writes. Everything is read-only except `create_workout`, `update_workout` and `send_to_watch`.
 
 The session token is round-tripped through R2 so a CI runner (which starts with an empty
 ~/.garminconnect every run) can log in silently instead of hitting Garmin's MFA challenge.
@@ -121,3 +121,11 @@ def create_workout(client: Garmin, payload: dict) -> int:
 def update_workout(client: Garmin, workout_id: int, payload: dict) -> None:
     """Replace a workout's content in place, keeping its id."""
     client.update_workout(workout_id, {**payload, "workoutId": workout_id})
+
+
+def send_to_watch(client: Garmin, workout_id: int) -> None:
+    """Queue a workout for the wearer's last-used device; it lands on the watch's next sync.
+
+    An upload alone was not seen to reach the watch. This is Garmin Connect's "send to device".
+    """
+    client.push_workout_to_device(workout_id)

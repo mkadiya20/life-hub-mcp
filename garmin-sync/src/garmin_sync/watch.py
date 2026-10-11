@@ -5,7 +5,8 @@ program workout, and updates Garmin where the result differs from what was last 
 publishes is recorded back in D1 for the Worker to show.
 
 The only things this step may write to Garmin are the workouts named by
-`program_workouts.garmin_workout_id`, plus creating one where that is still NULL.
+`program_workouts.garmin_workout_id`, plus creating one where that is still NULL, and sending
+those same workouts to the watch.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import sys
 from datetime import UTC, datetime
 
 from .d1 import D1Client
-from .garmin import create_workout, update_workout
+from .garmin import create_workout, send_to_watch, update_workout
 from .targets import (
     GRAMS_PER_LB,
     Exercise,
@@ -192,6 +193,7 @@ def _publish(
         else:
             update_workout(client, int(garmin_id), payload)
             verb = "updated"
+        send_to_watch(client, int(garmin_id))
     except Exception as exc:  # noqa: BLE001 — the watch keeps its last good workout
         d1.record_publish_failure(workout["id"], at, f"{type(exc).__name__}: {exc}"[:500])
         print(f"ERROR: [{workout['id']}] Garmin update failed: {exc}", file=sys.stderr)

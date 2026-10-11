@@ -91,7 +91,8 @@ Tables: `meals`/`meal_items`, `weight`, `vitals`, `mocks`/`mock_tasks`/`mock_mis
   changes nothing and is flagged.
 - **The sync may write to exactly the Garmin workouts it owns**: those named by
   `program_workouts.garmin_workout_id`, updated in place and never deleted, plus creating one
-  where that is still NULL. `settings.watch_updates` = `off` stops even that; targets are still
+  where that is still NULL, and sending those to the watch. They are not scheduled: the rotation
+  has no dates, so they sit in the watch's Workouts list. `settings.watch_updates` = `off` stops even that; targets are still
   worked out.
 - **Totals are always DERIVED at read time, never stored as mutable aggregates.** This holds
   per entry as well as per day: a meal's macros are summed from `meal_items` on read, not kept
