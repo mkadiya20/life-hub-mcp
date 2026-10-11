@@ -150,6 +150,30 @@ def build_sets_prune_sql() -> str:
     )
 
 
+_TARGET_COLUMNS = (
+    "exercise_id",
+    "base_weight_g",
+    "weight_g",
+    "reason",
+    "flagged",
+    "activity_id",
+    "last_reps",
+    "last_done",
+    "computed_at",
+)
+
+
+def build_watch_targets_sql() -> str:
+    """Upsert every exercise's target from a single JSON array parameter."""
+    values = ", ".join(f"json_extract(value, '$.{c}')" for c in _TARGET_COLUMNS)
+    set_clause = ", ".join(f"{c} = excluded.{c}" for c in _TARGET_COLUMNS if c != "exercise_id")
+    return (
+        f"INSERT INTO watch_targets ({', '.join(_TARGET_COLUMNS)}) "
+        f"SELECT {values} FROM json_each(?) WHERE true "
+        f"ON CONFLICT(exercise_id) DO UPDATE SET {set_clause}"
+    )
+
+
 class D1Client:
     def __init__(self, cfg: D1Config, *, timeout: float = 30.0):
         self._cfg = cfg
@@ -176,6 +200,41 @@ class D1Client:
         )
         kept = json.dumps([s.start_gmt for s in sets])
         self._query(build_sets_prune_sql(), [session.activity_id, kept])
+
+    def rows(self, sql: str, params: list[object] | None = None) -> list[dict]:
+        """Run a read and return its rows."""
+        return self._query(sql, params or [])["result"][0]["results"]
+
+    def write_watch_targets(self, targets: list[dict]) -> None:
+        """Replace the stored targets with this run's, from one JSON parameter."""
+        self._query(build_watch_targets_sql(), [json.dumps(targets)])
+        self._query(
+            "DELETE FROM watch_targets WHERE exercise_id NOT IN "
+            "(SELECT json_extract(value, '$.exercise_id') FROM json_each(?))",
+            [json.dumps(targets)],
+        )
+
+    def record_publish(
+        self, workout_id: str, garmin_workout_id: int, at: str, payload_hash: str, steps: str
+    ) -> None:
+        """Note a successful update, and keep the layout if it differs from the last one kept."""
+        self._query(
+            "UPDATE program_workouts SET garmin_workout_id = ?, published_at = ?, "
+            "published_hash = ?, publish_error = NULL, publish_failed_at = NULL WHERE id = ?",
+            [garmin_workout_id, at, payload_hash, workout_id],
+        )
+        self._query(
+            "INSERT INTO watch_workout_versions (workout_id, garmin_workout_id, published_at, "
+            "steps) SELECT ?, ?, ?, ? WHERE ? IS NOT (SELECT steps FROM watch_workout_versions "
+            "WHERE garmin_workout_id = ? ORDER BY published_at DESC, id DESC LIMIT 1)",
+            [workout_id, garmin_workout_id, at, steps, steps, garmin_workout_id],
+        )
+
+    def record_publish_failure(self, workout_id: str, at: str, error: str) -> None:
+        self._query(
+            "UPDATE program_workouts SET publish_error = ?, publish_failed_at = ? WHERE id = ?",
+            [error, at, workout_id],
+        )
 
     def _query(self, sql: str, params: list[object]) -> dict:
         body = {"sql": sql, "params": params}

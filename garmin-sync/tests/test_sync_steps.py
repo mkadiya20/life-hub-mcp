@@ -15,14 +15,16 @@ from garmin_sync.sync import _run_strength, _strength_window, run
 
 @pytest.fixture
 def calls(monkeypatch):
-    """Stub everything `run` touches outside the two steps; record which steps ran."""
+    """Stub everything `run` touches outside the steps; record which steps ran."""
     ran: list[str] = []
-    monkeypatch.setattr(sync, "load_config", lambda **_: SimpleNamespace(garmin=0, r2=0, d1=0))
+    config = SimpleNamespace(garmin=0, r2=0, d1=SimpleNamespace(api_token="t"))
+    monkeypatch.setattr(sync, "load_config", lambda **_: config)
     monkeypatch.setattr(sync, "R2Client", lambda cfg: object())
     monkeypatch.setattr(sync, "D1Client", lambda cfg: object())
     monkeypatch.setattr(sync, "make_client", lambda garmin, r2: object())
     monkeypatch.setattr(sync, "_run_sleep", lambda *a: ran.append("sleep") or True)
     monkeypatch.setattr(sync, "_run_strength", lambda *a: ran.append("strength") or True)
+    monkeypatch.setattr(sync, "run_watch", lambda *a, **k: ran.append("watch") or True)
     return ran
 
 
@@ -30,33 +32,45 @@ def _boom(*_):
     raise RuntimeError("boom")
 
 
-def test_both_steps_run_and_a_clean_run_exits_zero(calls):
+def test_every_step_runs_and_a_clean_run_exits_zero(calls):
     assert run(None, 1, False, False) == 0
-    assert calls == ["sleep", "strength"]
+    assert calls == ["sleep", "strength", "watch"]
 
 
 def test_a_sleep_failure_still_lets_strength_run(calls, monkeypatch):
     monkeypatch.setattr(sync, "_run_sleep", _boom)
 
     assert run(None, 1, False, False) == 1
-    assert calls == ["strength"]
+    assert calls == ["strength", "watch"]
 
 
 def test_a_strength_failure_still_leaves_sleep_done(calls, monkeypatch):
     monkeypatch.setattr(sync, "_run_strength", _boom)
 
     assert run(None, 1, False, False) == 1
-    assert calls == ["sleep"]
+    assert calls == ["sleep", "watch"]
+
+
+def test_a_watch_failure_leaves_sleep_and_strength_done(calls, monkeypatch):
+    monkeypatch.setattr(sync, "run_watch", _boom)
+
+    assert run(None, 1, False, False) == 1
+    assert calls == ["sleep", "strength"]
+
+
+def test_a_re_extract_from_the_archive_does_not_touch_the_watch(calls):
+    assert run(None, 1, False, True) == 0
+    assert calls == ["sleep", "strength"]
 
 
 def test_a_step_reporting_failure_fails_the_run_without_raising(calls, monkeypatch):
     monkeypatch.setattr(sync, "_run_strength", lambda *a: False)
 
     assert run(None, 1, False, False) == 1
-    assert calls == ["sleep"]
+    assert calls == ["sleep", "watch"]
 
 
-@pytest.mark.parametrize("only", ["sleep", "strength"])
+@pytest.mark.parametrize("only", ["sleep", "strength", "watch"])
 def test_only_runs_one_step(calls, only):
     assert run(None, 1, False, False, only=only) == 0
     assert calls == [only]

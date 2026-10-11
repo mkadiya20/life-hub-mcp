@@ -1,5 +1,5 @@
-"""Garmin sync: sleep, then strength sessions. The two steps fail independently, and the run
-exits non-zero if either did.
+"""Garmin sync: sleep, then strength sessions, then the watch. The steps fail independently, and
+the run exits non-zero if any did.
 
 Sleep: pull (sleep + HRV) -> extract -> archive -> upsert. A night with no main sleep block
 writes no row and is not archived. A failed archive is reported at the end, not fatal to the D1
@@ -8,10 +8,14 @@ write.
 Strength: list recent activities -> for each strength session pull its sets and detail ->
 archive -> extract -> upsert the session and its sets.
 
+Watch: read the program and every session from D1 -> work out targets -> update the two
+workouts Life Hub owns on Garmin -> record what was published.
+
   garmin-sync                       # last night, and the last 7 days of strength sessions
   garmin-sync --date 2026-07-25     # a specific night
   garmin-sync --backfill 3          # last night + 2 prior nights
   garmin-sync --dry-run             # print rows, no write
+  garmin-sync --only watch          # recompute targets and update the watch workouts
   garmin-sync --only strength --strength-since 2026-07-01   # import strength history
   garmin-sync --from-archive --date 2026-07-25   # re-extract a night from R2, no Garmin call
   garmin-sync --from-archive --only strength --activity 24555510933
@@ -51,6 +55,7 @@ from .garmin import (
 from .logical_date import TORONTO
 from .r2 import R2Client
 from .strength import SessionRow, SetRow, extract_session, is_strength
+from .watch import run_watch
 
 STRENGTH_DAYS_DEFAULT = 7
 
@@ -259,7 +264,7 @@ def _step(name: str, step: Callable[[], bool]) -> bool:
     """Run one step, turning an exception into a reported failure so the next still runs."""
     try:
         return step()
-    except Exception:  # noqa: BLE001 — the boundary between the two steps
+    except Exception:  # noqa: BLE001 — the boundary between steps
         traceback.print_exc()
         print(f"ERROR: the {name} step failed; see the traceback above.", file=sys.stderr)
         return False
@@ -284,6 +289,8 @@ def run(
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     d1 = None if dry_run else D1Client(cfg.d1)
+    # The watch step reads its inputs from D1 even on a dry run.
+    reader = D1Client(cfg.d1) if cfg.d1.api_token else None
 
     ok = True
     if only in (None, "sleep"):
@@ -295,6 +302,8 @@ def run(
                 client, r2, d1, strength_since, strength_days, from_archive, activity_id
             ),
         )
+    if only in (None, "watch") and not (from_archive and only is None):
+        ok &= _step("watch", lambda: run_watch(client, reader, dry_run=dry_run))
     return 0 if ok else 1
 
 
@@ -328,8 +337,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--only",
-        choices=("sleep", "strength"),
-        help="run one step instead of both",
+        choices=("sleep", "strength", "watch"),
+        help="run one step instead of all three",
     )
     parser.add_argument(
         "--strength-days",
